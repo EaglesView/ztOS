@@ -30,14 +30,20 @@ size" and "Size of other apps" (Qt and GTK apps, 115% by default).
 
 ### P1
 
-5. **Can't confirm a Wi-Fi password** (Shell). The keyboard covers Done, and
+5. ✅ **Can't confirm a Wi-Fi password** (Shell). The keyboard covers Done, and
    Enter cancels the connection.
 6. **Real battery level unknown** (Port). The bq27411 fuel gauge is stuck in
    config-update mode, so the phone can't warn before it runs flat. Kernel
    driver investigation.
-7. **Sound very quiet** (Port). PipeWire is at 100%; look at the ALSA mixer
+7. ✅ **Sound very quiet** (Port). It was playing on the earpiece: the top
+   and headset mics fail to open, PipeWire dropped the whole HiFi profile
+   with them, and Voice Call (earpiece only) was all that was left. The
+   two mics are out of the device overlay's HiFi.conf for now; HiFi is back
+   with the speaker as the default output. The amp's levels are now set
+   (0 dB digital, 21 dB gain); still somewhat quiet without Android's
+   speaker protection DSP. Old note: PipeWire is at 100%; look at the ALSA mixer
    and the UCM files in the device overlay. 6T builds report the same.
-8. **Settings missing from the app list** (Shell). Probably cheap: it is
+8. ✅ **Settings missing from the app list** (Shell). Probably cheap: it is
    pinned, so it exists.
 9. **Pivot breaks on fast swipes** (Shell). Not yet placed by the user;
    added here pending that. See the shell notes.
@@ -65,6 +71,13 @@ size" and "Size of other apps" (Qt and GTK apps, 115% by default).
     will design replacements.
 19. **Settings shows S9 hardware names** (Shell). Found while testing P0;
     not placed by the user yet.
+22. **Sound app pins streams to an unplugged output** (Shell). Tapping
+    "Headphones" in the Sound app's outputs with nothing plugged in sent
+    every stream there (PipeWire target.object) and the phone went silent.
+    It should not offer, or should grey out, outputs PipeWire marks not
+    available.
+21. **Volume keys: choose which volume, or see them all** (Shell). Not
+    placed by the user yet.
 20. **"Slide down to power off" like Windows Phone** (Shell). The hold menu
     (a dialog with restart and power off) works for now; the user wants the
     Windows Phone curtain eventually.
@@ -100,6 +113,10 @@ size" and "Size of other apps" (Qt and GTK apps, 115% by default).
   "virtual memory: 3.5 GB RAM", "graphics: Mali-G72 MP18", "about: Samsung
   Galaxy S9", and "Maxim MAX17055" on the battery page are hardcoded in
   `settings/ztsettings.c`; ztOSIAL's Device1 already has the name.
+- **Can't choose which volume the buttons change.** The volume keys change
+  the media volume while something plays and another one otherwise; there is
+  no way to pick. Possibly a view with every volume (ringer, media, alarm,
+  calls) to set each one.
 - **Default apps have no clear UX direction.** The user will list them
   later and design better replacements.
 
