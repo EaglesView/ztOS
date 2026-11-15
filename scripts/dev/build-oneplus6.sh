@@ -44,6 +44,7 @@ python3 -m ztconflo build oneplus-enchilada \
 	--pmaports "$pmaports" \
 	--ztos-src "$repo" \
 	--gsi "$gsi" \
+	--shell-from-source \
 	--out "$out" 2>&1 | tee "$log"
 
 python3 - "$out/oneplus-enchilada/build.json" <<'PY'
@@ -63,7 +64,9 @@ if display.get("node") == "auto" or haptics.get("device") == "auto":
     raise SystemExit("Literal auto in a hardware path would prevent device detection")
 if "pmos.stowaway" not in build["boot"]["cmdline"].split():
     raise SystemExit("boot.img lacks pmos.stowaway: the initramfs would wait forever for pmOS_boot")
-print("Kernel contract checked; binderfs disabled as expected")
+if build.get("shell") != "source":
+    raise SystemExit("ztMETRO came from the GSI, not this checkout: shell changes would be missing")
+print("Kernel contract checked; binderfs disabled as expected; ztMETRO built from this checkout")
 PY
 
 ucm="$repo/build/ztconflo/work/oneplus-enchilada/root/usr/share/alsa/ucm2"
