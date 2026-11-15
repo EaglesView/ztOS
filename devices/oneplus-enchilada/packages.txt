@@ -1,0 +1,4 @@
+# from Arch Linux ARM, on top of the ztOS GSI: Bluetooth and the modem's
+# manager. rmtfs, tqftpserv and bootmac are not packaged; [userspace] build
+# makes them. bootmac calls hciconfig, from bluez-deprecated-tools.
+bluez bluez-utils bluez-deprecated-tools modemmanager
