@@ -8,6 +8,7 @@ codename = "samsung-starlte"
 name = "Samsung Galaxy S9"
 form_factor = "phone"
 scale = 2.5
+capabilities = ["sensorhub"]
 
 [gsi]
 min = "0.2.0"

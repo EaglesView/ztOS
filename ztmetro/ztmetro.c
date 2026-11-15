@@ -5338,8 +5338,14 @@ static void boot_anim_start(struct zt_server *server) {
 static int boot_check_sensorhub(void *data) {
 	struct zt_server *server = data;
 	bool test_fail = getenv("ZT_TEST_SENSORHUB_FAIL") != NULL;
+	bool needs_sensorhub = true;
+	bool needs_android = true;
+#ifdef HAVE_ZTOS_IAL
+	needs_sensorhub = ztos_ial_has_capability(NULL, "sensorhub");
+	needs_android = ztos_ial_has_capability(NULL, "android");
+#endif
 
-	bool sensor_ready = server->boot_skip_sensorhub || g_nested;
+	bool sensor_ready = !needs_sensorhub || server->boot_skip_sensorhub || g_nested;
 	if (!sensor_ready && !test_fail) {
 		char buf[16] = {0};
 		int fd = open("/sys/class/sec/sensorhub/ready", O_RDONLY);
@@ -5353,7 +5359,8 @@ static int boot_check_sensorhub(void *data) {
 	}
 
 	uint32_t elapsed = now_ms() - server->boot_wait_started_ms;
-	bool android_ready = g_nested || access("/run/ztos-waydroid-boot-ready", F_OK) == 0;
+	bool android_ready = !needs_android || g_nested ||
+		access("/run/ztos-waydroid-boot-ready", F_OK) == 0;
 	if ((android_ready && (sensor_ready || server->sensorhub_fail_screen)) || elapsed >= 45000) {
 		if (android_ready && sensor_ready) {
 			wlr_log(WLR_INFO, "boot: sensor hub and Waydroid ready, starting transition");

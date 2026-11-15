@@ -1,0 +1,12 @@
+# Galaxy S9 hardware services, loaded by ztoscsf from the device layer.
+# kind|id|argument|title
+module|zrn_led|zrn-led|Notification light
+module|zrn_haptic|zrn-haptic|Vibration motor
+module|zrn_hotplug|zrn-hotplug|Core power
+unit|ztoscirrusaudio.service||ztOSCirrusAudio
+unit|ztoscsf-sensorhub.service||ztOSCoreSensorFramework: sensor hub
+unit|ztoscsf-sensord.service||ztOSCoreSensorFramework: sensors
+unit|ztoscorenetworking-modem.service||ztOSCoreNetworking: modem
+unit|ztoscorenetworking.service||ztOSCoreNetworking: calls, messages, data
+unit|zrnperfd.service||Performance
+session|ztapps||App list

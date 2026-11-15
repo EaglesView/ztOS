@@ -220,7 +220,7 @@ install: check-arch
 	install -Dm755 contacts/ztcontacts /usr/local/bin/ztcontacts
 	install -Dm644 -t /usr/local/share/applications comm/ztphone.desktop comm/ztmessages.desktop comm/ztcontacts.desktop
 	install -Dm644 -t /usr/local/share/icons/hicolor/scalable/apps comm/ztphone.svg comm/ztmessages.svg comm/ztcontacts.svg
-	install -Dm644 csf/components /etc/ztoscoresensorframework/components
+	install -Dm644 csf/components /usr/share/ztos/csf-components
 	install -Dm644 csf/ztoscoresensorframework.service /etc/systemd/system/ztoscoresensorframework.service
 
 clean:

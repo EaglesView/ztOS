@@ -4,7 +4,8 @@
  * hardware support this system brings itself, starts each with the system,
  * and says so on the screen when one does not start or stops later.
  *
- * The pieces are listed in /etc/ztoscoresensorframework/components, one per
+ * The pieces are listed in /vendor/ztos/csf-components when the device
+ * supplies one, or /usr/share/ztos/csf-components otherwise, one per
  * line, "kind|id|argument|title":
  *
  *	module|zrn_haptic|zrn-haptic|Vibration motor
@@ -55,7 +56,8 @@
 #include <unistd.h>
 
 #define NAME		"ztOSCoreSensorFramework"
-#define COMPONENTS	"/etc/ztoscoresensorframework/components"
+#define VENDOR_COMPONENTS "/vendor/ztos/csf-components"
+#define DEFAULT_COMPONENTS "/usr/share/ztos/csf-components"
 #define MARKS		"/var/lib/ztoscsf"
 #define RUN_DIR		"/run/ztoscsf"
 #define STATUS		RUN_DIR "/status"
@@ -177,7 +179,12 @@ static void report(struct part *p, const char *fmt, ...)
 
 static void load_parts(void)
 {
-	FILE *f = fopen(COMPONENTS, "r");
+	const char *path = VENDOR_COMPONENTS;
+	FILE *f = fopen(path, "r");
+	if (!f && errno == ENOENT) {
+		path = DEFAULT_COMPONENTS;
+		f = fopen(path, "r");
+	}
 	char line[256];
 	while (f && fgets(line, sizeof(line), f) && n_parts < MAX_PARTS) {
 		char kind[16] = "", id[64] = "", arg[64] = "", title[48] = "";
@@ -197,7 +204,7 @@ static void load_parts(void)
 		struct part *p = &parts[n_parts];
 		p->kind = !strcmp(kind, "module") ? K_MODULE : !strcmp(kind, "unit") ? K_UNIT : K_SESSION;
 		if (!id[0] || (strcmp(kind, "module") && strcmp(kind, "unit") && strcmp(kind, "session"))) {
-			say("%s: line not understood: %s|%s", COMPONENTS, kind, id);
+			say("%s: line not understood: %s|%s", path, kind, id);
 			continue;
 		}
 		snprintf(p->id, sizeof(p->id), "%s", id);
@@ -208,7 +215,7 @@ static void load_parts(void)
 	if (f)
 		fclose(f);
 	else
-		say("%s: %s", COMPONENTS, strerror(errno));
+		say("%s: %s", path, strerror(errno));
 }
 
 static void publish(void)
@@ -468,6 +475,8 @@ static void battery_look(void)
 static void sensorhub_look(void)
 {
 	static bool dialog_shown = false;
+	if (access("/sys/class/sec/sensorhub/ready", F_OK) != 0)
+		return;
 	if (access("/run/ztoscsf-sensorhub.stopped", F_OK) == 0 ||
 	    access("/run/sensorhub.stopped", F_OK) == 0) {
 		return;
