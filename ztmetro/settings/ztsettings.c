@@ -712,6 +712,14 @@ static void wifi_parse(char *text) {
 /* The network being joined with a password just typed, and that password. */
 static char wifi_joining[64], wifi_join_ssid[64], wifi_password[80];
 static bool wifi_show_password, wifi_typing;
+/* The sign-in page waits there for the answer, and says what went wrong. */
+static bool wifi_join_busy;
+static char wifi_join_error[96];
+/* A command that came while a query was running: run after it, not dropped
+ * (a join that was dropped looked like a cancelled one). */
+static char wifi_pending[1024];
+static bool wifi_pending_set;
+static void wifi_refresh(const char *first);
 
 static void wifi_ready(int fd, void *data) {
 	ssize_t n = read(fd, wifi_buf + wifi_len, sizeof(wifi_buf) - 1 - wifi_len);
@@ -734,15 +742,46 @@ static void wifi_ready(int fd, void *data) {
 		}
 		snprintf(app.wifi_status, sizeof(app.wifi_status), joined ? "connected to %.40s" :
 			"could not connect to %.40s: check the password", wifi_joining);
+		if (wifi_join_busy) {
+			/* the sign-in page: on to the list when it took, else stay with
+			 * the password as typed, to correct it */
+			wifi_join_busy = false;
+			if (joined) {
+				wifi_password[0] = 0;
+				wifi_join_error[0] = 0;
+				if (zmc.page == PAGE_WIFI_JOIN) zmc_go(PAGE_WIFI, -1);
+			} else {
+				snprintf(wifi_join_error, sizeof(wifi_join_error),
+					"Could not connect. Check the password and try again.");
+				if (zmc.page == PAGE_WIFI_JOIN) {
+					wifi_typing = true;
+					zmc_keyboard(true);
+				}
+			}
+		}
 		wifi_joining[0] = 0;
 	}
 	zmc_busy(false);
+	if (wifi_pending_set) {
+		wifi_pending_set = false;
+		char next[sizeof(wifi_pending)];
+		snprintf(next, sizeof(next), "%s", wifi_pending);
+		wifi_refresh(next[0] ? next : NULL);
+	}
 	zmc_redraw();
 }
 
 /* Ask again, after running `first` (a shell command, or NULL). */
 static void wifi_refresh(const char *first) {
-	if (wifi_pipe) return;	/* an answer is already on its way */
+	if (wifi_pipe) {
+		/* an answer is on its way: a plain query is covered by it, a command
+		 * (a join) runs once it is in */
+		if (first) {
+			snprintf(wifi_pending, sizeof(wifi_pending), "%s", first);
+			wifi_pending_set = true;
+		}
+		return;
+	}
 	char command[1024];
 	snprintf(command, sizeof(command), "%s%s" WIFI_QUERY, first ? first : "", first ? "; " : "");
 	wifi_pipe = popen(command, "r");
@@ -2082,11 +2121,22 @@ static double draw_wifi_join(cairo_t *cr) {
 		shown[0] = 0;
 		for (size_t i = 0; i < n && i < 25; i++) strcat(shown, "\u2022");
 	}
-	y = zmc_textbox(cr, y, "Password", shown, wifi_typing, ACT_WIFI_PASSWORD, 0);
-	y = zmc_switch(cr, y, "Show password", wifi_show_password, ACT_WIFI_SHOW);
+	y = zmc_textbox(cr, y, "Password", shown, wifi_typing && !wifi_join_busy, ACT_WIFI_PASSWORD, 0);
+	if (wifi_join_error[0] && !wifi_join_busy) {
+		cairo_set_source_rgb(cr, 1.0, 0.45, 0.45);
+		y += zmc_text(cr, wifi_join_error, FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 10;
+	}
+	/* connect sits right under the box, and the shell keeps it above the
+	 * keyboard (it covered "done" when it came after the switch) */
 	bool enough = strlen(wifi_password) >= 8;
-	y = zmc_entry(cr, y, "done", enough ? "connect to this network" : "at least 8 characters",
-		enough ? ACT_WIFI_JOIN : ACT_NONE, 0);
+	if (wifi_join_busy) {
+		y = zmc_entry(cr, y, "connecting\u2026", wifi_join_ssid, ACT_NONE, 0);
+	} else {
+		y = zmc_entry(cr, y, "connect", enough ? "or press enter" : "at least 8 characters",
+			enough ? ACT_WIFI_JOIN : ACT_NONE, 0);
+	}
+	if (wifi_typing) zmc_osk_box((int)(y - zmc.scroll) + 8);
+	y = zmc_switch(cr, y, "Show password", wifi_show_password, ACT_WIFI_SHOW);
 	return y + 20;
 }
 
@@ -3215,6 +3265,8 @@ static void activate(int action, int arg) {
 			/* a new one with a password: asked for on a page of its own */
 			snprintf(wifi_join_ssid, sizeof(wifi_join_ssid), "%s", n->ssid);
 			wifi_password[0] = 0;
+			wifi_join_error[0] = 0;
+			wifi_join_busy = false;
 			wifi_show_password = false;
 			wifi_typing = true;
 			zmc_go(PAGE_WIFI_JOIN, 1);
@@ -3580,6 +3632,7 @@ static void wifi_net_set(const char *ssid) {
  * the list to see what comes of it. */
 static void wifi_join(void) {
 	char first[600], ssid[200], password[260];
+	if (wifi_join_busy) return;	/* one try at a time */
 	shell_quote(ssid, sizeof(ssid), wifi_join_ssid);
 	shell_quote(password, sizeof(password), wifi_password);
 	/* a failed try leaves a profile with the wrong password behind: removed,
@@ -3588,11 +3641,13 @@ static void wifi_join(void) {
 		"nmcli connection delete id %s >/dev/null 2>&1", ssid, password, ssid);
 	snprintf(app.wifi_status, sizeof(app.wifi_status), "connecting to %.40s...", wifi_join_ssid);
 	snprintf(wifi_joining, sizeof(wifi_joining), "%s", wifi_join_ssid);
+	/* stay on this page until NetworkManager answers (wifi_ready) */
+	wifi_join_busy = true;
+	wifi_join_error[0] = 0;
 	wifi_typing = false;
-	wifi_password[0] = 0;
 	zmc_keyboard(false);
-	zmc_go(PAGE_WIFI, -1);
 	wifi_refresh(first);
+	zmc_redraw();
 }
 
 static void perf_tick(void) {

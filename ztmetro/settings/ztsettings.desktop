@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Settings
+Comment=Wi-Fi, display, sounds, battery and everything else about the phone
+Exec=ztsettings
+Terminal=false
+Type=Application
+Icon=ztsettings
+Categories=Settings;System;
