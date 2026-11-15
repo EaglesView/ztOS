@@ -106,6 +106,20 @@ static inline const char *hw_file(const char *node, const char *leaf)
 	return out;
 }
 
+/* the battery's charge in percent, or -1 when it cannot be read or is not
+ * one: a fuel gauge that is not measuring reads all ones (65535) */
+static inline int hw_battery_percent(void)
+{
+	FILE *f = fopen(hw_file(hw_battery(), "capacity"), "r");
+	int pct = -1;
+	if (f) {
+		if (fscanf(f, "%d", &pct) != 1)
+			pct = -1;
+		fclose(f);
+	}
+	return pct >= 0 && pct <= 100 ? pct : -1;
+}
+
 /* the phone has this (Device1.Capabilities: "modem", "haptics", "sensors"...);
  * -1 when ztOSIAL cannot say, so the caller looks for itself */
 static inline int hw_has(const char *capability)

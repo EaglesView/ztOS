@@ -750,6 +750,11 @@ struct zt_server {
 	struct wl_list keyboards;
 	struct touch_point touches[MAX_TOUCH];
 	struct wl_event_source *long_press_timer;
+	struct wl_event_source *power_hold_timer;
+	int ztos_width;			/* points across the panel for ztOS; 0: ZTOS_WIDTH_DEFAULT */
+	float app_scale;		/* other apps' size on top of the shell's scale (Qt, GTK) */
+	bool power_down;		/* the power key is held, and went down with the screen on */
+	bool power_menu_shown;		/* this hold opened the power menu */
 	int nav_pressed;		/* -1: none */
 
 	/* on-screen keyboard */
@@ -2695,6 +2700,10 @@ static void backlight_manual(void) {
 	pipe_tell("/run/ztoscsf-sensord.ctl", "auto off\n");
 }
 
+/* other apps' size over the shell's: desktop toolkits size for a laptop, so a
+ * little larger than ztOS by default */
+#define APP_SCALE_DEFAULT	1.15f
+
 static void load_config(struct zt_server *server) {
 	char path[512];
 	const char *home = getenv("HOME");
@@ -2710,7 +2719,9 @@ static void load_config(struct zt_server *server) {
 	for (int i = 0; i < 8; i++) {
 		server->haptic_level[i] = 100;
 	}
-	server->scale = 4.0f;
+	server->scale = 0.0f;		/* auto: the panel's width over ztos_width */
+	server->ztos_width = 0;
+	server->app_scale = APP_SCALE_DEFAULT;
 	server->units = 6;		/* three medium tiles across */
 	server->menu_speed = 75;
 	server->key_height = DEFAULT_KEY_HEIGHT;
@@ -2772,7 +2783,14 @@ static void load_config(struct zt_server *server) {
 		} else if (strcmp(key, "quick") == 0) {
 			quick_parse(server, value);
 		} else if (strcmp(key, "scale") == 0) {
-			server->scale = strtof(value, NULL);
+			/* an explicit scale wins over ztos_width (and "auto" is none) */
+			server->scale = strcmp(value, "auto") == 0 ? 0.0f : strtof(value, NULL);
+		} else if (strcmp(key, "ztos_width") == 0) {
+			int points = atoi(value);
+			server->ztos_width = points >= 240 && points <= 600 ? points : 0;
+		} else if (strcmp(key, "app_scale") == 0) {
+			float k = strtof(value, NULL);
+			server->app_scale = k >= 0.5f && k <= 3.0f ? k : APP_SCALE_DEFAULT;
 		} else if (strcmp(key, "columns") == 0) {
 			/* medium tiles across: 2, 3 or 4 */
 			int columns = atoi(value);
@@ -4015,6 +4033,13 @@ static void set_scroll(struct zt_server *server, double scroll) {
 
 /* ---- status bar ---------------------------------------------------------- */
 
+/* A fuel gauge that is not measuring reads all ones: the OnePlus 6's bq27411,
+ * stuck in config-update mode, says 65535. The icon's fill is drawn
+ * capacity/100 of its width, so that drew a white bar across the clock. */
+static bool battery_percent_valid(int capacity) {
+	return capacity >= 0 && capacity <= 100;
+}
+
 static int read_battery(void) {
 #ifdef HAVE_ZTOS_IAL
 	/* the battery ztOSIAL's Power1 names, asked once */
@@ -4032,7 +4057,7 @@ static int read_battery(void) {
 			if (fscanf(f, "%d", &capacity) != 1) capacity = -1;
 			fclose(f);
 		}
-		if (capacity >= 0) return capacity;
+		if (battery_percent_valid(capacity)) return capacity;
 	}
 #endif
 	static const char *names[] = { "battery", "max77705-battery", "max170xx_battery", NULL };
@@ -4047,7 +4072,7 @@ static int read_battery(void) {
 			}
 			fclose(f);
 		}
-		if (capacity >= 0) {
+		if (battery_percent_valid(capacity)) {
 			return capacity;
 		}
 	}
@@ -6157,6 +6182,16 @@ static void launch(struct zt_server *server, const char *command) {
 		snprintf(stamp, sizeof(stamp), "%u", server->menu_speed);
 		setenv("ZTMETRO_MENU_SPEED", stamp, 1);
 		setenv("ZTMETRO_SLOW_MOTION", server->slow_motion ? "1" : "0", 1);
+		/* ztOS's own apps draw at the shell's scale; other toolkits get the
+		 * user's app size on top of it (Qt: everything; GTK: text, which
+		 * most of its widgets are sized by) */
+		snprintf(stamp, sizeof(stamp), "%d", (int)ceilf(server->scale));
+		setenv("ZTMETRO_BUFFER_SCALE", stamp, 1);
+		if (fabsf(server->app_scale - 1.0f) > 0.01f) {
+			snprintf(stamp, sizeof(stamp), "%.2f", server->app_scale);
+			setenv("QT_SCALE_FACTOR", stamp, 1);
+			setenv("GDK_DPI_SCALE", stamp, 1);
+		}
 		/* we ignore SIGCHLD so our children are reaped for us; an ignored
 		 * signal survives exec, and an app with it ignored cannot wait for
 		 * its own children (system() and pclose() fail) */
@@ -8486,6 +8521,12 @@ static void dialog_handle_action(struct zt_server *server, const char *act) {
 		run_detached("reboot", "recovery", NULL, NULL);
 		run_detached("systemctl", "reboot", NULL, NULL);
 		run_detached("/bin/sh", "-c", "sudo -n systemctl reboot --reboot-argument=recovery 2>/dev/null", NULL);
+	} else if (strcmp(act, "power_off") == 0 || strcmp(act, "power_restart") == 0) {
+		/* logind lets the active local session do this; sudo -n where it does not */
+		const char *verb = strcmp(act, "power_off") == 0 ? "poweroff" : "reboot";
+		char cmd[128];
+		snprintf(cmd, sizeof(cmd), "systemctl %s || sudo -n systemctl %s", verb, verb);
+		run_detached("/bin/sh", "-c", cmd, NULL);
 	} else if (strcmp(act, "stop_sensorhub") == 0) {
 		pipe_tell("/run/ztoscsf.ctl", "stop_sensorhub\n");
 		run_detached("/bin/sh", "-c",
@@ -10069,16 +10110,49 @@ static void keyboard_handle_modifiers(struct wl_listener *listener, void *data) 
 		&keyboard->wlr_keyboard->modifiers);
 }
 
+/* How long the power key is held before the power menu opens. logind's
+ * HandlePowerKeyLongPress (poweroff, after its own few seconds) stays the
+ * fallback for a shell that no longer answers. */
+#define POWER_HOLD_MS	600
+
+static int power_hold_fired(void *data) {
+	struct zt_server *server = data;
+	if (!server->power_down || !server->screen_on) {
+		return 0;
+	}
+	server->power_menu_shown = true;
+	activity(server);
+	hap(server, HAP_HEAVY, HG_SYSTEM);
+	/* a tap below the dialog closes it: that is the cancel */
+	dialog_show(server, "power", "Tap outside to cancel.", "restart", "power_restart",
+		"power off", "power_off");
+	return 0;
+}
+
 static void keyboard_handle_key(struct wl_listener *listener, void *data) {
 	struct zt_keyboard *keyboard = wl_container_of(listener, keyboard, key);
 	struct zt_server *server = keyboard->server;
 	struct wlr_keyboard_key_event *event = data;
 	if (event->keycode == KEY_POWER) {
-		/* the power key sleeps and wakes the screen, and goes no further */
+		/* Screen off: a press wakes it at once. Screen on: a short press
+		 * sleeps it when the key comes up, a hold opens the power menu.
+		 * Deciding on release is what leaves room for the hold; sleeping on
+		 * the way down blanked the screen before a hold could be told apart. */
 		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-			screen_set(server, !server->screen_on);
-			if (server->screen_on) {
+			if (!server->screen_on) {
+				server->power_down = false;
+				screen_set(server, true);
 				activity(server);
+				return;
+			}
+			server->power_down = true;
+			server->power_menu_shown = false;
+			wl_event_source_timer_update(server->power_hold_timer, POWER_HOLD_MS);
+		} else if (server->power_down) {
+			server->power_down = false;
+			wl_event_source_timer_update(server->power_hold_timer, 0);
+			if (!server->power_menu_shown) {
+				screen_set(server, false);
 			}
 		}
 		return;
@@ -11105,6 +11179,21 @@ static void output_destroy(struct wl_listener *listener, void *data) {
 	free(output);
 }
 
+/* Pages and the shell are laid out for ZTOS_WIDTH_DEFAULT points across (the
+ * S9: 1440 pixels at scale 4). Any panel gets the same layout: its short side
+ * over that, so a 1080-pixel panel draws at 3. Settings changes ztos_width. */
+#define ZTOS_WIDTH_DEFAULT	360
+static float auto_scale(struct zt_server *server, struct wlr_output *output, struct wlr_output_mode *mode) {
+	int w = mode ? mode->width : output->width, h = mode ? mode->height : output->height;
+	int side = w < h ? w : h;
+	int points = server->ztos_width > 0 ? server->ztos_width : ZTOS_WIDTH_DEFAULT;
+	if (side <= 0) {
+		return 4.0f;
+	}
+	float scale = roundf((float)side / points * 20.0f) / 20.0f;	/* to 0.05 */
+	return scale < 1.0f ? 1.0f : scale > 8.0f ? 8.0f : scale;
+}
+
 static void server_new_output(struct wl_listener *listener, void *data) {
 	struct zt_server *server = wl_container_of(listener, server, new_output);
 	struct wlr_output *wlr_output = data;
@@ -11128,6 +11217,9 @@ static void server_new_output(struct wl_listener *listener, void *data) {
 			w = 540, h = 1110;
 		}
 		wlr_output_state_set_custom_mode(&state, w, h, 0);
+	}
+	if (server->scale <= 0.0f) {
+		server->scale = auto_scale(server, wlr_output, mode);
 	}
 	wlr_output_state_set_scale(&state, server->scale);
 	wlr_output_commit_state(wlr_output, &state);
@@ -11447,10 +11539,13 @@ int main(int argc, char *argv[]) {
 		server.scale = strtof(scale, NULL);
 	}
 	if (argc == 3 && strcmp(argv[1], "--render") == 0) {
+		if (server.scale <= 0.0f) {
+			server.scale = 4.0f;	/* no panel to size by: the S9's */
+		}
 		return render_to_files(&server, argv[2]);
 	}
-	if (server.scale < 1.0f) {
-		server.scale = 1.0f;
+	if (server.scale > 0.0f && server.scale < 1.0f) {
+		server.scale = 1.0f;	/* 0 stays: auto, decided when the panel is known */
 	}
 
 	/* Panfrost compresses textures that sit unchanged (AFBC) and on the
@@ -11556,6 +11651,7 @@ int main(int argc, char *argv[]) {
 	wlr_seat_set_keyboard(server.seat, &server.vkbd);
 
 	server.long_press_timer = wl_event_loop_add_timer(server.loop, long_press_fired, &server);
+	server.power_hold_timer = wl_event_loop_add_timer(server.loop, power_hold_fired, &server);
 	server.key_repeat_timer = wl_event_loop_add_timer(server.loop, key_repeat_fired, &server);
 	server.repeat_index = -1;
 	server.idle_timer = wl_event_loop_add_timer(server.loop, idle_fired, &server);

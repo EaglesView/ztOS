@@ -2931,6 +2931,12 @@ int zmc_run(const struct zmc_app *app, int first_page) {
 	zmc.app = app;
 	zmc.page = first_page;
 	zmc.accent = zmc_config_accent();
+	/* The shell's scale, rounded up: the buffer resolution to draw at. The S9's
+	 * 4 when started some other way. Layout is in points either way. */
+	const char *buffer_scale = getenv("ZTMETRO_BUFFER_SCALE");
+	if (buffer_scale && atoi(buffer_scale) >= 1 && atoi(buffer_scale) <= 8) {
+		zmc.scale = atoi(buffer_scale);
+	}
 	zmc.display = wl_display_connect(NULL);
 	if (!zmc.display) {
 		fprintf(stderr, "%s: failed to connect to Wayland display\n", app->app_id);

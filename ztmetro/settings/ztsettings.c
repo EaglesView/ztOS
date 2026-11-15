@@ -118,6 +118,7 @@ enum action {
 	ACT_OPENTONE,
 	ACT_TIMEOUT_CYCLE,
 	ACT_SCALE_CYCLE,
+	ACT_APP_SCALE_CYCLE,
 	ACT_NAV_SIZE_CYCLE,
 	ACT_NAV_ICON,
 	ACT_KEY_HEIGHT,
@@ -211,6 +212,8 @@ static struct {
 	int columns;
 	bool haptics;
 	char scale_text[16];
+	int app_scale_idx;
+	bool scale_changed;	/* the ztOS size waits for a restart */
 
 	int brightness;
 	bool autobrightness;
@@ -269,7 +272,8 @@ static struct {
 	.autobrightness = true,
 	.timeout_idx = 1,
 	.nav_size_idx = 0,
-	.scale_idx = 1,
+	.scale_idx = 2,		/* ZTOS_WIDTHS: 360 points, the design size */
+	.app_scale_idx = 1,	/* APP_SCALES: 1.15 */
 	.mobile_data = true,
 	.roaming = false,
 	.network_mode = 0,
@@ -330,6 +334,15 @@ static double picker(cairo_t *cr, double y, const char *caption, const char *con
 	return zmc_picker(cr, y, caption, options, count, selected, open_picker == action, action);
 }
 
+/* ztOS size: points across the panel, which the shell divides the panel's
+ * width by (fewer points, larger). App size: what other toolkits get on top. */
+static const int ZTOS_WIDTHS[] = { 420, 390, 360, 330, 300 };
+static const char *const ZTOS_WIDTH_NAMES[] = { "Smaller", "Small", "Standard", "Large", "Larger" };
+#define N_ZTOS_WIDTHS 5
+static const float APP_SCALES[] = { 1.00f, 1.15f, 1.30f, 1.50f, 1.75f };
+static const char *const APP_SCALE_NAMES[] = { "100%", "115%", "130%", "150%", "175%" };
+#define N_APP_SCALES 5
+
 static void config_load(void) {
 	char path[512], line[256];
 	config_path(path, sizeof(path));
@@ -387,6 +400,17 @@ static void config_load(void) {
 			}
 		} else if (strcmp(key, "scale") == 0) {
 			snprintf(app.scale_text, sizeof(app.scale_text), "%s", val);
+		} else if (strcmp(key, "ztos_width") == 0) {
+			int points = atoi(val), best = 2;
+			for (int i = 0; i < N_ZTOS_WIDTHS; i++)
+				if (abs(ZTOS_WIDTHS[i] - points) < abs(ZTOS_WIDTHS[best] - points)) best = i;
+			app.scale_idx = best;
+		} else if (strcmp(key, "app_scale") == 0) {
+			float k = strtof(val, NULL);
+			int best = 1;
+			for (int i = 0; i < N_APP_SCALES; i++)
+				if (fabsf(APP_SCALES[i] - k) < fabsf(APP_SCALES[best] - k)) best = i;
+			app.app_scale_idx = best;
 		} else if (strcmp(key, "brightness") == 0) {
 			app.brightness = atoi(val);
 		} else if (strcmp(key, "demo_tiles") == 0) {
@@ -534,7 +558,7 @@ static void auto_load(void) {
 
 static void config_save(void) {
 	static const int timeouts[] = { 30, 60, 180, 300, 0 };
-	enum { N_KEYS = 20 + N_HAPTIC_GROUPS };
+	enum { N_KEYS = 22 + N_HAPTIC_GROUPS };
 	struct { const char *key; char value[300]; bool written; } keys[N_KEYS] = {
 		{ .key = "accent" }, { .key = "columns" }, { .key = "haptics" },
 		{ .key = "brightness" }, { .key = "timeout" }, { .key = "demo_tiles" },
@@ -564,6 +588,10 @@ static void config_save(void) {
 	snprintf(keys[18 + N_HAPTIC_GROUPS].value, sizeof(keys[0].value), "%s", app.lock_wall);
 	keys[19 + N_HAPTIC_GROUPS].key = "nav_center_icon";
 	snprintf(keys[19 + N_HAPTIC_GROUPS].value, 32, "%d", app.nav_icon_idx);
+	keys[20 + N_HAPTIC_GROUPS].key = "ztos_width";
+	snprintf(keys[20 + N_HAPTIC_GROUPS].value, 32, "%d", ZTOS_WIDTHS[app.scale_idx]);
+	keys[21 + N_HAPTIC_GROUPS].key = "app_scale";
+	snprintf(keys[21 + N_HAPTIC_GROUPS].value, 32, "%.2f", APP_SCALES[app.app_scale_idx]);
 	snprintf(keys[0].value, 32, "%s", ACCENTS[app.accent].name);
 	snprintf(keys[1].value, 32, "%d", app.columns);
 	snprintf(keys[2].value, 32, "%s", app.haptics ? "on" : "off");
@@ -881,10 +909,13 @@ static double draw_main(cairo_t *cr) {
 		QUICK_NAMES[app.quick[1]], QUICK_NAMES[app.quick[2]], QUICK_NAMES[app.quick[3]]);
 	y = zmc_entry(cr, y, "notifications + actions", detail, ACT_OPEN_PAGE, PAGE_QUICK);
 
-	char bat_buf[32];
-	read_sys_file(hw_file(hw_battery(), "capacity"), bat_buf, sizeof(bat_buf));
-	int bat = bat_buf[0] ? atoi(bat_buf) : 51;
-	snprintf(detail, sizeof(detail), "%d%%, %s", bat, app.battery_saver ? "battery saver on" : "discharging");
+	int bat = hw_battery_percent();
+	char bat_str[16];
+	if (bat >= 0)
+		snprintf(bat_str, sizeof(bat_str), "%d%%", bat);
+	else
+		snprintf(bat_str, sizeof(bat_str), "level unknown");
+	snprintf(detail, sizeof(detail), "%s, %s", bat_str, app.battery_saver ? "battery saver on" : "discharging");
 	y = zmc_entry(cr, y, "battery saver", detail, ACT_OPEN_PAGE, PAGE_BATTERY);
 
 	snprintf(detail, sizeof(detail), "Exynos 9810 (8 cores), %s", app.cpu_gov);
@@ -1697,8 +1728,17 @@ static double draw_display(cairo_t *cr) {
 
 	static const char *const timeouts[] = { "30 seconds", "1 minute", "3 minutes", "5 minutes", "Never" };
 	y = picker(cr, y, "Screen times out after", timeouts, 5, app.timeout_idx, ACT_TIMEOUT_CYCLE);
-	static const char *const scales[] = { "3.5x (Compact)", "4.0x (Standard S9)", "4.5x (Large)" };
-	y = picker(cr, y, "Display scaling", scales, 3, app.scale_idx, ACT_SCALE_CYCLE);
+	y = picker(cr, y, "ztOS size", ZTOS_WIDTH_NAMES, N_ZTOS_WIDTHS, app.scale_idx, ACT_SCALE_CYCLE);
+	if (app.scale_changed) {
+		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+		zmc_text(cr, "Restart the phone to apply.", FONT_REGULAR, 13, MARGIN, y - 10, 0);
+		y += 14;
+	}
+	y = picker(cr, y, "Size of other apps", APP_SCALE_NAMES, N_APP_SCALES, app.app_scale_idx,
+		ACT_APP_SCALE_CYCLE);
+	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+	zmc_text(cr, "Apps not made for ztOS, from the next time they open.", FONT_REGULAR, 13, MARGIN, y - 10, 0);
+	y += 14;
 	static const char *const nav_sizes[] = { "Standard (48 pt)", "Compact (40 pt)", "Expanded (56 pt)" };
 	y = picker(cr, y, "Navigation bar widget size", nav_sizes, 3, app.nav_size_idx, ACT_NAV_SIZE_CYCLE);
 
@@ -2461,15 +2501,17 @@ static double draw_audio(cairo_t *cr) {
 static double draw_battery(cairo_t *cr) {
 	double y = zmc_header(cr, "battery saver");
 
-	char cap[32], stat[32], volt[32];
-	read_sys_file(hw_file(hw_battery(), "capacity"), cap, sizeof(cap));
+	char stat[32], volt[32];
 	read_sys_file(hw_file(hw_battery(), "status"), stat, sizeof(stat));
 	read_sys_file(hw_file(hw_battery(), "voltage_now"), volt, sizeof(volt));
-	int pct = cap[0] ? atoi(cap) : 51;
+	int pct = hw_battery_percent();
 	double v = volt[0] ? atoi(volt) / 1000000.0 : 3.80;
 
 	char big_str[16];
-	snprintf(big_str, sizeof(big_str), "%d%%", pct);
+	if (pct >= 0)
+		snprintf(big_str, sizeof(big_str), "%d%%", pct);
+	else
+		snprintf(big_str, sizeof(big_str), "\u2014");
 	cairo_set_source_rgb(cr, 1, 1, 1);
 	zmc_text(cr, big_str, FONT_LIGHT, 56, MARGIN, y, 0);
 	y += 64;
@@ -2853,7 +2895,7 @@ static double render_page_content(cairo_t *cr, int p) {
 
 static bool is_picker(int action) {
 	switch (action) {
-	case ACT_TIMEOUT_CYCLE: case ACT_SCALE_CYCLE: case ACT_NAV_SIZE_CYCLE:
+	case ACT_TIMEOUT_CYCLE: case ACT_SCALE_CYCLE: case ACT_APP_SCALE_CYCLE: case ACT_NAV_SIZE_CYCLE:
 	case ACT_NETWORK_MODE: case ACT_COMP_ALGO_CYCLE: case ACT_PERF_PROFILE: case ACT_IB_MODE: case ACT_IB_ENGINE:
 	case ACT_RINGTONE: case ACT_VIBE_PATTERN:
 	case ACT_TICKLE_BATTERY: case ACT_TICKLE_CHARGING: case ACT_TICKLE_SAVER:
@@ -3284,7 +3326,14 @@ static void activate(int action, int arg) {
 		config_save();
 		break;
 	case ACT_SCALE_CYCLE:
-		app.scale_idx = arg;	/* shown only: the shell's scale is fixed for now */
+		/* the shell keeps its scale until it starts again: apps draw at it */
+		if (arg != app.scale_idx) app.scale_changed = true;
+		app.scale_idx = arg;
+		config_save();
+		break;
+	case ACT_APP_SCALE_CYCLE:
+		app.app_scale_idx = arg;
+		config_save();
 		break;
 	case ACT_KEY_SOUND:
 		app.key_sound = !app.key_sound;

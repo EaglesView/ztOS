@@ -1,8 +1,73 @@
 # OnePlus 6: first-use notes
 
 First hands-on use of ztOS BETA-1 on the OnePlus 6 (enchilada), 2026-11-14.
-These are observations, not a plan. Most look like shell (ztMETRO) issues;
-a few belong to the phone or the port and are listed separately.
+The priority list comes first; the detailed observations it refers to are
+below it. Most issues are in the shell (ztMETRO); a few belong to the phone
+or the port.
+
+## Priorities
+
+The phone is a development device for testing apps, so what gets in the way
+of running and judging apps comes first. **Shell** = ztMETRO or its apps;
+**Port** = kernel, device layer or ztConflo. Order set by the user on
+2026-11-14.
+
+### P0
+
+Done 2026-11-15, tested on the phone: the battery shows as unknown instead
+of 65535%; holding power opens restart / power off; ztOS draws at its
+design size (panel width / 360, 3.0 here) and Settings > display has "ztOS
+size" and "Size of other apps" (Qt and GTK apps, 115% by default).
+
+1. ✅ **Battery shows 65535% over the clock** (Shell). Treat capacity above
+   100 as unknown in `ztmetro.c`. A two-line fix that removes the visual
+   corruption, whatever the gauge does.
+2. ✅ **No power menu; the power button blanks the screen on press** (Shell).
+   There is no way to power off or restart from the UI.
+3. ✅ **App and shell scaling don't match by default** (Shell). Affects every
+   app under test.
+4. ✅ **No text scaling setting** (Shell). Goes with item 3.
+
+### P1
+
+5. **Can't confirm a Wi-Fi password** (Shell). The keyboard covers Done, and
+   Enter cancels the connection.
+6. **Real battery level unknown** (Port). The bq27411 fuel gauge is stuck in
+   config-update mode, so the phone can't warn before it runs flat. Kernel
+   driver investigation.
+7. **Sound very quiet** (Port). PipeWire is at 100%; look at the ALSA mixer
+   and the UCM files in the device overlay. 6T builds report the same.
+8. **Settings missing from the app list** (Shell). Probably cheap: it is
+   pinned, so it exists.
+9. **Pivot breaks on fast swipes** (Shell). Not yet placed by the user;
+   added here pending that. See the shell notes.
+10. **Modem: SIM not detected** (Port). Check with a SIM inserted; then calls
+    and data. Kept from the first list.
+11. **Haptics: confirm the fix** (Port). The input group fix is built in and
+    the driver works; check that ztMETRO vibrates after the next flash. Kept
+    from the first list.
+
+### P2
+
+12. **Settings has no hierarchy** (Shell). Design work, likely tied to
+    items 4 and 8.
+13. **Home: can't sort by letter** (Shell).
+14. **Wi-Fi rescan refused by polkit** (Shell or session setup). Seen over
+    SSH only; check from Settings.
+15. **Clock wrong until the network is up** (Port). NTP fixes it once
+    Wi-Fi connects.
+
+### P3
+
+16. **Double-tap to wake** (Port and Shell). Touch controller support first.
+17. **Camera** (Port).
+18. **Default apps' UX** (Shell). The user is listing them separately and
+    will design replacements.
+19. **Settings shows S9 hardware names** (Shell). Found while testing P0;
+    not placed by the user yet.
+20. **"Slide down to power off" like Windows Phone** (Shell). The hold menu
+    (a dialog with restart and power off) works for now; the user wants the
+    Windows Phone curtain eventually.
 
 ## Shell (ztMETRO), reported by the user
 
@@ -22,9 +87,19 @@ a few belong to the phone or the port and are listed separately.
   anything above 100 should be treated as unknown (-1).
 - **Settings is pinned on Home but missing from the app list.**
 - **Can't sort Home by letter.** The letters on Home don't offer sorting.
+- **Pivot (category swipe) breaks on fast swipes.** Slow swipes between
+  categories are smooth. A fast swipe shows the next category for about a
+  second, then it disappears, and the order of the categories glitches.
+  Seen in three apps, so it is the shared pivot in
+  `ztmetro/core/zrnmetrocore.c` (`pivot_snapshot`, `pivot_go`,
+  `pivot_done`, around lines 950–1160), not any one app.
 - **Wi-Fi password entry.** Tapping a network to connect opens the
   keyboard, which covers the Done button, and pressing Enter on the
   keyboard cancels the connection instead of confirming it.
+- **Settings shows the S9's hardware.** "processor: Exynos 9810 (8 cores)",
+  "virtual memory: 3.5 GB RAM", "graphics: Mali-G72 MP18", "about: Samsung
+  Galaxy S9", and "Maxim MAX17055" on the battery page are hardcoded in
+  `settings/ztsettings.c`; ztOSIAL's Device1 already has the name.
 - **Default apps have no clear UX direction.** The user will list them
   later and design better replacements.
 
