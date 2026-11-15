@@ -1,0 +1,5 @@
+# libcamera's software ISP (the OnePlus 6's cameras have no hardware ISP on
+# mainline) allocates its frames from a DMA heap or udmabuf. Both are root's
+# alone by default; the logged-in user gets them, as it gets /dev/video*.
+SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0660", TAG+="uaccess"
+KERNEL=="udmabuf", GROUP="video", MODE="0660", TAG+="uaccess"

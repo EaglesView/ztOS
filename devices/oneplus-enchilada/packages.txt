@@ -2,3 +2,6 @@
 # manager. rmtfs, tqftpserv and bootmac are not packaged; [userspace] build
 # makes them. bootmac calls hciconfig, from bluez-deprecated-tools.
 bluez bluez-utils bluez-deprecated-tools modemmanager
+# the cameras: libcamera's simple pipeline and software ISP, and the GStreamer
+# element ztcamera's SDM845 backend uses
+libcamera libcamera-ipa libcamera-tools gst-plugin-libcamera

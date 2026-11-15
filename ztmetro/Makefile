@@ -49,9 +49,14 @@ CORE_DEPS = $(CORE) core/zrnmetrocore.h core/zrnmetrogpu.h core/zrnmetrorender.h
 APP_BUILD = $(CC) $(CFLAGS) $(WARN) -Icore $(shell pkg-config --cflags $(APP_PKGS)) $(IAL_FLAGS)
 APP_LIBS = $(shell pkg-config --libs $(APP_PKGS)) $(IAL_LIBS) -lm
 
-# ztCamera: the camera, in the Lumia Camera look
+# ztCamera: the camera, in the Lumia Camera look. The libcamera backend
+# (GStreamer's libcamerasrc, for the SDM845 phones) only where GStreamer's
+# headers are: without them the app builds as before, V4L2 and the scene.
+GST_CFLAGS := $(shell pkg-config --exists gstreamer-1.0 gstreamer-app-1.0 2>/dev/null && \
+	echo "$$(pkg-config --cflags gstreamer-1.0 gstreamer-app-1.0) -DHAVE_GSTREAMER=1")
+GST_LIBS := $(shell pkg-config --libs gstreamer-1.0 gstreamer-app-1.0 2>/dev/null)
 camera/ztcamera: camera/ztcamera.c $(CORE_DEPS)
-	$(APP_BUILD) $(shell pkg-config --cflags gstreamer-1.0 gstreamer-app-1.0 2>/dev/null) -DHAVE_GSTREAMER=1 -o $@ camera/ztcamera.c $(CORE) $(APP_LIBS) $(shell pkg-config --libs gstreamer-1.0 gstreamer-app-1.0 2>/dev/null)
+	$(APP_BUILD) $(GST_CFLAGS) -o $@ camera/ztcamera.c $(CORE) $(APP_LIBS) $(GST_LIBS)
 
 settings/ztsettings: settings/ztsettings.c settings/boostpage.h $(CORE_DEPS)
 	$(APP_BUILD) -o $@ settings/ztsettings.c $(CORE) $(APP_LIBS)
