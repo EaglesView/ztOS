@@ -1,0 +1,33 @@
+#!/usr/bin/python3 -sP
+"""The installed pmbootstrap, with one fault in 3.11's APKINDEX parser worked
+around. Alpine edge now has packages whose index entry holds several `p:`
+(provides) lines (rocq, ocaml-compiler-libs); 3.11.1 stops with "Key provides
+specified twice in block". They are joined into one line before it reads them.
+build-oneplus6.sh puts this folder first in PATH. Newer pmbootstraps have a
+different parser, and are run as they are."""
+import sys
+
+import pmb.parse.apkindex as apkindex
+
+if hasattr(apkindex, "_parse_next_block"):
+    parse_next_block = apkindex._parse_next_block
+
+    def joined(path, lines):
+        # lines are read from the end; "C:" is the last of a block to be read
+        i = len(lines) - 1
+        provides = []
+        while i >= 0 and not lines[i].startswith("C:"):
+            if lines[i].startswith("p:"):
+                provides.append(i)
+            i -= 1
+        if len(provides) > 1:
+            lines[provides[0]] = "p:" + " ".join(lines[n][2:] for n in reversed(provides))
+            for n in provides[1:]:      # the highest first: the rest keep their places
+                del lines[n]
+        return parse_next_block(path, lines)
+
+    apkindex._parse_next_block = joined
+
+if __name__ == "__main__":
+    from pmb import main
+    sys.exit(main())

@@ -41,6 +41,8 @@ sudo -v
 rm -f "$out/oneplus-enchilada/"{boot.img,rootfs.img,kernel-dtb,flash.sh,build.json}
 trap 'status=$?; if (( status != 0 )); then rm -f "$out/oneplus-enchilada/flash.sh"; printf "Build failed: flash.sh removed\n" >&2; fi' EXIT
 export XDG_CACHE_HOME="$repo/build"
+# pmbootstrap 3.11 cannot read Alpine edge's index as it is now: see the wrapper
+export PATH="$repo/scripts/dev/pmb:$PATH"
 cd "$repo/devices/ztconflo"
 python3 -m ztconflo build oneplus-enchilada \
 	--registry "$registry" \
