@@ -1,6 +1,6 @@
 {
- "generated": "2026-10-26T05:03:51+00:00",
- "pmaports": "435205da9604633a7691d3cb9489f3aa89262c82",
+ "generated": "2026-12-24T10:25:27+00:00",
+ "pmaports": "bdab04d07fdc574fcf3a05d93cc65474fb1a8ecd",
  "devices": [
   {
    "codename": "fairphone-fp4",
@@ -467,22 +467,6 @@
    "warnings": []
   },
   {
-   "codename": "samsung-a72q",
-   "name": "Samsung Galaxy A72",
-   "manufacturer": "Samsung",
-   "year": "2021",
-   "chassis": "handset",
-   "category": "testing",
-   "soc": "sm7125",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": false,
-   "flash_method": "heimdall-bootimg",
-   "kernel": "linux-postmarketos-qcom-sm7125",
-   "screen": "",
-   "warnings": []
-  },
-  {
    "codename": "samsung-j5x",
    "name": "Samsung Galaxy J5 2016",
    "manufacturer": "Samsung",
@@ -659,22 +643,6 @@
    "warnings": []
   },
   {
-   "codename": "xiaomi-ginkgo",
-   "name": "Xiaomi Redmi Note 8",
-   "manufacturer": "Xiaomi",
-   "year": "2019",
-   "chassis": "handset",
-   "category": "testing",
-   "soc": "sm6125",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": false,
-   "flash_method": "fastboot",
-   "kernel": "linux-nura-qcom-sm61x5",
-   "screen": "",
-   "warnings": []
-  },
-  {
    "codename": "xiaomi-jasmine_sprout",
    "name": "Xiaomi Mi A2",
    "manufacturer": "Xiaomi",
@@ -691,18 +659,18 @@
    "warnings": []
   },
   {
-   "codename": "xiaomi-laurel",
-   "name": "Xiaomi Mi A3",
+   "codename": "xiaomi-jason",
+   "name": "Xiaomi Mi Note 3",
    "manufacturer": "Xiaomi",
-   "year": "2019",
+   "year": "2017",
    "chassis": "handset",
    "category": "testing",
-   "soc": "sm6125",
+   "soc": "sdm660",
    "gpu_driver": "freedreno",
    "accelerated": true,
    "archived": false,
    "flash_method": "fastboot",
-   "kernel": "linux-nura-qcom-sm61x5",
+   "kernel": "linux-postmarketos-qcom-sdm660",
    "screen": "",
    "warnings": []
   },
@@ -767,23 +735,23 @@
    "archived": false,
    "flash_method": "fastboot",
    "kernel": "linux-postmarketos-qcom-sdm670",
-   "screen": "1080x2340",
+   "screen": "",
    "warnings": []
   },
   {
-   "codename": "xiaomi-scorpio",
-   "name": "Xiaomi Mi Note 2",
+   "codename": "xiaomi-sheng",
+   "name": "Xiaomi Mi Pad 6s Pro 12.4",
    "manufacturer": "Xiaomi",
-   "year": "2016",
-   "chassis": "handset",
+   "year": "2024",
+   "chassis": "tablet",
    "category": "testing",
-   "soc": "msm8996pro",
+   "soc": "sm8550",
    "gpu_driver": "freedreno",
    "accelerated": true,
    "archived": false,
    "flash_method": "fastboot",
-   "kernel": "linux-postmarketos-qcom-msm8996",
-   "screen": "1080x1920",
+   "kernel": "linux-postmarketos-qcom-sm8550",
+   "screen": "",
    "warnings": []
   },
   {
@@ -832,22 +800,6 @@
    "flash_method": "fastboot",
    "kernel": "linux-postmarketos-qcom-sdm660",
    "screen": "1080x2160",
-   "warnings": []
-  },
-  {
-   "codename": "xiaomi-willow",
-   "name": "Xiaomi Redmi Note 8T",
-   "manufacturer": "Xiaomi",
-   "year": "2019",
-   "chassis": "handset",
-   "category": "testing",
-   "soc": "sm6125",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": false,
-   "flash_method": "fastboot",
-   "kernel": "linux-nura-qcom-sm61x5",
-   "screen": "",
    "warnings": []
   },
   {
@@ -918,6 +870,24 @@
    "flash_method": "fastboot",
    "kernel": "linux-postmarketos-qcom-msm8916",
    "screen": "720x1280",
+   "warnings": [
+    "postmarketOS no longer maintains this phone's port: it is archived, so it may not build or boot, and it has had no recent testing."
+   ]
+  },
+  {
+   "codename": "ayn-odin",
+   "name": "AYN Odin",
+   "manufacturer": "AYN",
+   "year": "2021",
+   "chassis": "tablet",
+   "category": "archived",
+   "soc": "sdm845",
+   "gpu_driver": "freedreno",
+   "accelerated": true,
+   "archived": true,
+   "flash_method": "fastboot",
+   "kernel": "linux-ayn-odin",
+   "screen": "",
    "warnings": [
     "postmarketOS no longer maintains this phone's port: it is archived, so it may not build or boot, and it has had no recent testing."
    ]
@@ -1589,24 +1559,6 @@
    ]
   },
   {
-   "codename": "samsung-j5",
-   "name": "Samsung Galaxy J5 2015",
-   "manufacturer": "Samsung",
-   "year": "2015",
-   "chassis": "handset",
-   "category": "archived",
-   "soc": "msm8916",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": true,
-   "flash_method": "fastboot",
-   "kernel": "linux-postmarketos-qcom-msm8916",
-   "screen": "720x1280",
-   "warnings": [
-    "postmarketOS no longer maintains this phone's port: it is archived, so it may not build or boot, and it has had no recent testing."
-   ]
-  },
-  {
    "codename": "samsung-matisseve",
    "name": "Samsung Galaxy Tab 4 10.1",
    "manufacturer": "Samsung",
@@ -1913,6 +1865,24 @@
    ]
   },
   {
+   "codename": "xiaomi-scorpio",
+   "name": "Xiaomi Mi Note 2",
+   "manufacturer": "Xiaomi",
+   "year": "2016",
+   "chassis": "handset",
+   "category": "archived",
+   "soc": "msm8996pro",
+   "gpu_driver": "freedreno",
+   "accelerated": true,
+   "archived": true,
+   "flash_method": "fastboot",
+   "kernel": "linux-postmarketos-qcom-msm8996",
+   "screen": "1080x1920",
+   "warnings": [
+    "postmarketOS no longer maintains this phone's port: it is archived, so it may not build or boot, and it has had no recent testing."
+   ]
+  },
+  {
    "codename": "xiaomi-tissot",
    "name": "Xiaomi Mi A1",
    "manufacturer": "Xiaomi",
@@ -2016,24 +1986,6 @@
    "flash_method": "heimdall-bootimg",
    "kernel": "linux-samsung-coreprimevelte",
    "screen": "480x800",
-   "warnings": [
-    "Unable to detect a Graphics Accelerator for the selected device, the Metro Shell will not start or work properly !"
-   ]
-  },
-  {
-   "codename": "ayn-odin-3",
-   "name": "AYN Odin 3",
-   "manufacturer": "AYN",
-   "year": "2025",
-   "chassis": "tablet",
-   "category": "testing",
-   "soc": "cq8725s",
-   "gpu_driver": "",
-   "accelerated": false,
-   "archived": false,
-   "flash_method": "fastboot",
-   "kernel": "linux-ayn-odin-3",
-   "screen": "",
    "warnings": [
     "Unable to detect a Graphics Accelerator for the selected device, the Metro Shell will not start or work properly !"
    ]
@@ -2237,21 +2189,22 @@
    ]
   },
   {
-   "codename": "xiaomi-lancelot",
-   "name": "Xiaomi Redmi 9",
-   "manufacturer": "Xiaomi",
-   "year": "2020",
-   "chassis": "handset",
-   "category": "testing",
-   "soc": "mt6769t",
+   "codename": "ayn-odin-3",
+   "name": "AYN Odin 3",
+   "manufacturer": "AYN",
+   "year": "2025",
+   "chassis": "tablet",
+   "category": "archived",
+   "soc": "cq8725s",
    "gpu_driver": "",
    "accelerated": false,
-   "archived": false,
+   "archived": true,
    "flash_method": "fastboot",
-   "kernel": "linux-postmarketos-mediatek-mt6768",
+   "kernel": "linux-ayn-odin-3",
    "screen": "",
    "warnings": [
-    "Unable to detect a Graphics Accelerator for the selected device, the Metro Shell will not start or work properly !"
+    "Unable to detect a Graphics Accelerator for the selected device, the Metro Shell will not start or work properly !",
+    "postmarketOS no longer maintains this phone's port: it is archived, so it may not build or boot, and it has had no recent testing."
    ]
   },
   {
@@ -2382,6 +2335,25 @@
    "flash_method": "fastboot",
    "kernel": "linux-postmarketos-mediatek-mt6768",
    "screen": "1080x2340",
+   "warnings": [
+    "Unable to detect a Graphics Accelerator for the selected device, the Metro Shell will not start or work properly !",
+    "postmarketOS no longer maintains this phone's port: it is archived, so it may not build or boot, and it has had no recent testing."
+   ]
+  },
+  {
+   "codename": "xiaomi-lancelot",
+   "name": "Xiaomi Redmi 9",
+   "manufacturer": "Xiaomi",
+   "year": "2020",
+   "chassis": "handset",
+   "category": "archived",
+   "soc": "mt6769t",
+   "gpu_driver": "",
+   "accelerated": false,
+   "archived": true,
+   "flash_method": "fastboot",
+   "kernel": "linux-postmarketos-mediatek-mt6768",
+   "screen": "",
    "warnings": [
     "Unable to detect a Graphics Accelerator for the selected device, the Metro Shell will not start or work properly !",
     "postmarketOS no longer maintains this phone's port: it is archived, so it may not build or boot, and it has had no recent testing."

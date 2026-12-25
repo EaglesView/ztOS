@@ -38,17 +38,26 @@ config = configparser.ConfigParser()
 config.read(path)
 new = configparser.ConfigParser()
 new.read(sys.argv[1])
+# the ARM64 image's own ABI and names: not for another architecture's image
+arm_only = ('ro.zygote', 'ro.product.cpu.abilist', 'ro.product.cpu.abilist64', 'ro.product.cpu.abilist32',
+            'ro.product.device_for_attestation', 'ro.product.name_for_attestation',
+            'ro.product.product_for_attestation')
 for section in new.sections():
     if not config.has_section(section):
         config.add_section(section)
     for key, value in new[section].items():
+        if os.uname().machine != 'aarch64' and key in arm_only:
+            continue
         config[section][key] = value
 with open(path + '.ztos-new', 'w') as output:
     config.write(output)
 os.chmod(path + '.ztos-new', 0o644)
 os.replace(path + '.ztos-new', path)
 PY
-"$here/patch-vendor.sh"
+# The composer patch is for the tested ARM64 vendor binary only
+if [[ $(uname -m) == aarch64 ]]; then
+    "$here/patch-vendor.sh"
+fi
 install -Dm644 "$here/README.md" /usr/local/share/doc/ztos-waydroid/README.md
 install -Dm755 "$here/network.py" /usr/local/libexec/ztos-waydroid-network
 install -Dm755 "$here/recover.sh" /usr/local/libexec/ztos-waydroid-recover
@@ -71,7 +80,7 @@ UNIT
 sudoers=$(mktemp)
 trap 'rm -f "$sudoers"' EXIT
 cat > "$sudoers" <<RULES
-$ZTOS_USER ALL=(root) NOPASSWD: /usr/local/libexec/ztos-waydroid-recover audio, /usr/local/libexec/ztos-waydroid-recover prepare, /usr/local/libexec/ztos-waydroid-recover ready, /usr/local/libexec/ztos-waydroid-recover recover, /usr/local/libexec/ztos-waydroid-recover freeze, /usr/local/libexec/ztos-waydroid-recover unfreeze, /usr/local/libexec/ztos-waydroid-recover install *, /usr/local/libexec/ztos-waydroid-recover remove *, /usr/local/libexec/ztos-waydroid-recover close *
+$ZTOS_USER ALL=(root) NOPASSWD: /usr/local/libexec/ztos-waydroid-recover audio, /usr/local/libexec/ztos-waydroid-recover prepare, /usr/local/libexec/ztos-waydroid-recover ready, /usr/local/libexec/ztos-waydroid-recover recover, /usr/local/libexec/ztos-waydroid-recover freeze, /usr/local/libexec/ztos-waydroid-recover unfreeze, /usr/local/libexec/ztos-waydroid-recover display on, /usr/local/libexec/ztos-waydroid-recover display off, /usr/local/libexec/ztos-waydroid-recover settings, /usr/local/libexec/ztos-waydroid-recover install *, /usr/local/libexec/ztos-waydroid-recover remove *, /usr/local/libexec/ztos-waydroid-recover close *
 RULES
 visudo -cf "$sudoers"
 install -m440 "$sudoers" /etc/sudoers.d/ztos-waydroid
@@ -85,4 +94,6 @@ if [[ -S $ZTOS_RUNTIME_DIR/bus ]]; then
     ztos_as_user systemctl --user daemon-reload
     ztos_as_user systemctl --user start ztos-waydroid-audio-reconnect.service
 fi
+# the last step: ztos-waydroid-images counts the setup done only with this
+printf '%s %s\n' "${1:---strip}" "$(date -u +%Y-%m-%dT%H:%MZ)" > "$backup/ztos-installed"
 echo 'Installed. Waydroid starts at desktop boot; launch apps with ztos-waydroid-launch PACKAGE.'

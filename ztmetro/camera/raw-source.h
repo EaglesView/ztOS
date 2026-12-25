@@ -651,9 +651,7 @@ static void raw_draw(void) {
 		-1, -1, bottom, v1,
 		 1, -1, bottom, v0,
 	};
-	/* the 6T fork draws the viewfinder as dots in its DotMatrix style
-	 * (ztRetrofit); this tree has only Metro, which has none */
-	glUniform1f(raw.d_pitch, 0.0f);
+	glUniform1f(raw.d_pitch, zmc.style == ZMC_STYLE_DOTMATRIX ? (float)(zmg_dot_pitch * zmc.scale) : 0.0f);
 	glUniform2f(raw.d_step, 1.0f / raw.info.w, 1.0f / raw.info.h);
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), q);

@@ -52,13 +52,12 @@ dialog move behind the same check.
 
 Size: tens of lines in `ztmetro.c`, one capability in `starlte.py`.
 
-### 3. ztoscsf's component list from the device layer
+### 3. ztoscoru's component list from the device layer
 
-`ztmetro/csf/components` moves to
-`devices/samsung-starlte/vendor/ztos/csf-components`; ztoscsf reads
-`/vendor/ztos/csf-components` first, then a GSI default in
-`/usr/share/ztos/csf-components` that lists only generic units (zrnperfd,
-the app list). `qemu-virt` gets none.
+(ztoscsf became ztoscoru upstream in 0.2.3.) ztoscoru and ztdevices read
+`/vendor/ztos/coru-components` where the device layer has one, and otherwise
+upstream's `/etc/ztoscoru/components`, which is the Galaxy S9's list. The
+OnePlus 6's is in `devices/oneplus-enchilada/overlay/vendor/ztos/`.
 
 ### 4. ztoscsf's battery and sensor hub through ztOSIAL
 

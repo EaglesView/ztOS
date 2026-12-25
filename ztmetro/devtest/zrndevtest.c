@@ -369,10 +369,10 @@ static const struct anim anims[] = {
 	  AX_Y, 50, 0, 0, 1, 1, 0, 0, 1, 1, 350, 33, C_LOG, 60, true },
 	{ "turnstile backward out", "0 to -80 about Y, the way back",
 	  AX_Y, 0, -80, 0, 1, 1, 0, 0, 1, 0, 128, 33, C_EXP, 60, true },
-	{ "swivel in", "60 to 0 about X, Log 200: dialogs, menus, the status bar's list",
-	  AX_X, -60, 0, 0.5, 1, 1, 0, 0, 0, 1, 300, 0, C_LOG, 200, false },
-	{ "swivel out", "0 to 60 about X, 0.199 s: a dialog or a toast going",
-	  AX_X, 0, 60, 0.5, 1, 1, 0, 0, 1, 0, 199, 0, C_EXP, 60, false },
+	{ "swivel in", "-45 to 0 about X, 0.3 s, Log 200: the jump grid, pickers, dialogs, menus",
+	  AX_X, -45, 0, 0.5, 1, 1, 0, 0, 1, 1, 300, 0, C_LOG, 200, false },
+	{ "swivel out", "0 to 60 about X, 0.2 s, Exp 150: the jump grid, a dialog or a toast going",
+	  AX_X, 0, 60, 0.5, 1, 1, 0, 0, 1, 1, 200, 0, C_EXP, 150, false },
 	{ "continuum forward hide", "the tapped row tips back 80 and drops, Exp 60, 0.12 s",
 	  AX_X, 0, 80, 0, 1, 1, 0, 120, 1, 0, 120, 0, C_EXP, 60, false },
 	{ "continuum forward show", "-50 to 0 about X, scale 1.5 to 1, Log 60 (the next page's title)",
@@ -416,14 +416,21 @@ static double shape(enum curve c, double w, double t) {
 
 static double lerp(double a, double b, double t) { return a + (b - a) * t; }
 
-/* The four rows, drawn once at the screen's scale and kept as textures. */
+/* The four rows, drawn once at the screen's scale and kept as textures; made
+ * again when the window has a new width (the phone turned). */
 static cairo_surface_t *cards[STAGE_ROWS];
 static double card_w;
 
 static void cards_make(void) {
 	static const char *labels[STAGE_ROWS] = { "wi-fi", "bluetooth", "theme", "display" };
-	if (cards[0]) {
+	if (cards[0] && card_w == zmc.width - 2 * ZMC_MARGIN) {
 		return;
+	}
+	for (int r = 0; r < STAGE_ROWS; r++) {
+		if (cards[r]) {
+			cairo_surface_destroy(cards[r]);
+			cards[r] = NULL;
+		}
 	}
 	int sc = zmc.scale > 0 ? zmc.scale : 1;
 	card_w = zmc.width - 2 * ZMC_MARGIN;
@@ -468,7 +475,7 @@ static void card_quad(cairo_surface_t *card, double x, double y, double w, doubl
 }
 
 static double stage_top(void) {
-	return ZMC_HEADER_H + 120;
+	return zmc_header_h() + 120;
 }
 
 /* The preview page's moving part, every frame on the GPU. */

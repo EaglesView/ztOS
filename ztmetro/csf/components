@@ -1,4 +1,0 @@
-# Generic services watched on every ztOS phone.
-# kind|id|argument|title
-unit|zrnperfd.service||Performance
-session|ztapps||App list

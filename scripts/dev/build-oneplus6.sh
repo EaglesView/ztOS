@@ -4,7 +4,10 @@
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-gsi="$repo/build/ztos/gsi/ztos-gsi-0.2.0-aarch64.tar.zst"
+# The GSI of this checkout's release (installer/ztos build --target gsi makes it):
+# an older one would lack the packages and services this shell expects
+version=$(cut -d- -f1 "$repo/VERSION")
+gsi="$repo/build/ztos/gsi/ztos-gsi-$version-aarch64.tar.zst"
 registry="$repo/build/ztos-devices"
 pmaports="$repo/build/pmaports"
 out="$repo/build/ztconflo-out"
@@ -80,6 +83,7 @@ for path in usr/bin/rmtfs usr/bin/tqftpserv usr/lib/systemd/system/rmtfs.service
 	usr/lib/systemd/system/tqftpserv.service usr/bin/bluetoothctl usr/bin/mmcli \
 	etc/systemd/system/multi-user.target.wants/rmtfs.service \
 	etc/systemd/system/zboot-usb-gadget.service.d/10-release-initramfs-gadget.conf \
+	usr/local/sbin/ztoscoru etc/systemd/system/ztoscoru.service vendor/ztos/coru-components \
 	usr/bin/bootmac usr/bin/hciconfig usr/lib/systemd/system/bootmac@.service; do
 	# -L too: enable links are absolute, and would resolve against the host
 	if [[ ! -e "$root/$path" && ! -L "$root/$path" ]]; then

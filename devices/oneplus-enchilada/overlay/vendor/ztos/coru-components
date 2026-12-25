@@ -1,0 +1,5 @@
+# What ztOSCOR-U (ztoscoru) watches on the OnePlus 6, in place of the Galaxy
+# S9's list in /etc/ztoscoru/components: none of the S9's modules or daemons.
+# kind|id|argument|title
+unit|zrnperfd.service||Performance
+session|ztapps||App list
