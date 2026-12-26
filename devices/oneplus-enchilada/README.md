@@ -43,3 +43,38 @@ existing postmarketOS installation. Before trying it, inspect the phone's
 partition and slot layout, save the data needed to restore postmarketOS,
 and agree on a recovery path. An image build alone does not establish that
 the phone boots or that hardware features work.
+
+## OnePlus 6 motion sensors
+
+The optional [ztos-sdsp.service](ztos-sdsp.service) serves files to the sensor
+DSP over `/dev/fastrpc-sdsp`. It runs independently of Maps and ModemManager.
+The unit uses a private musl loader and the matching postmarketOS device
+files. The daemon has no access to the user's home or network. Only its
+sensor configuration tree is writable under the installation directory.
+
+For the tested setup, preserve the following paths under a root-owned
+`/opt/ztos-sdsp` (mode 0700) from the same trusted enchilada rootfs in
+`build/ztconflo/pmbootstrap/chroot_rootfs_oneplus-enchilada`.
+
+- `lib/ld-musl-aarch64.so.1`
+- `usr/bin/hexagonrpcd` and `usr/lib/libhexagonrpc.so.0.4`
+- `usr/share/qcom/sdm845/OnePlus/oneplus6/sensors/`
+- `usr/share/qcom/sdm845/OnePlus/oneplus6/dsp/sdsp/`
+
+Install the unit under `/etc/systemd/system/` on the phone. Check for any
+other running SDSP file server first. Do not run two at once.
+
+```sh
+systemd-analyze verify /etc/systemd/system/ztos-sdsp.service
+systemctl daemon-reload
+systemctl enable --now ztos-sdsp.service
+systemctl status ztos-sdsp.service
+```
+
+To revert boot activation, run `systemctl disable --now ztos-sdsp.service`.
+The OnePlus 6 test confirmed service start and restart, acceleration, gyro,
+magnetic field, ambient light and proximity samples with libssc. Compass
+initialization failed. The magnetometer reported a missing mount matrix.
+No heading is inferred from those samples. Verify cold initialization with
+a real reboot before relying on it. The device files and libssc are separate
+dependencies and are excluded from this repository.
