@@ -45,7 +45,7 @@ ZTMETRO_VERSION := $(shell tr -d ' \n' < VERSION 2>/dev/null)
 ZTMETRO_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
 VERSION_FLAGS = -DZTMETRO_VERSION='"$(ZTMETRO_VERSION)"' -DZTMETRO_COMMIT='"$(ZTMETRO_COMMIT)"'
 
-ztmetro: ztmetro.c auth/prompt.c $(wildcard desk/*.c desk/*.h) xdg-shell-protocol.h VERSION $(RETRO_DEPS) $(DM_WRAP)
+ztmetro: ztmetro.c ztos-features.h auth/prompt.c $(wildcard desk/*.c desk/*.h) xdg-shell-protocol.h VERSION $(RETRO_DEPS) $(DM_WRAP)
 	$(CC) $(CFLAGS) $(WARN) -DWLR_USE_UNSTABLE -I. $(VERSION_FLAGS) $(shell pkg-config --cflags $(PKGS)) $(IAL_FLAGS) \
 		-o $@ ztmetro.c $(RETRO) $(DM_WRAP) $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(PKGS)) $(IAL_LIBS) -lm -lpthread
 
@@ -87,7 +87,7 @@ keyring/zrn-keyring: keyring/zrn-keyring.c
 passcoded/zrn-passcode: passcoded/zrn-passcode.c passcoded/passcode-proto.h
 	$(CC) $(CFLAGS) $(WARN) -o $@ passcoded/zrn-passcode.c
 
-settings/ztsettings: settings/ztsettings.c settings/boostpage.h settings/passcodepage.h settings/wallget.h store/json.c store/json.h passcoded/passcode-proto.h VERSION $(CORE_DEPS)
+settings/ztsettings: settings/ztsettings.c ztos-features.h settings/boostpage.h settings/passcodepage.h settings/wallget.h store/json.c store/json.h passcoded/passcode-proto.h VERSION $(CORE_DEPS)
 	$(APP_BUILD) $(VERSION_FLAGS) -o $@ settings/ztsettings.c store/json.c $(CORE) $(APP_LIBS) -lz
 
 devtest/zrndevtest: devtest/zrndevtest.c $(CORE_DEPS)
@@ -327,11 +327,20 @@ check-keyboard: xdg-shell-protocol.h
 		-o /tmp/ztmetro-keyboard-test tests/keyboard-trackpad.c $(shell pkg-config --libs $(PKGS)) -lm
 	/tmp/ztmetro-keyboard-test
 
+# what a test that includes ztmetro.c whole links with
+SHELL_TEST_LINK = $(RETRO) $(DM_WRAP) $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(PKGS)) $(IAL_LIBS) -lm -lpthread
+
 .PHONY: check-launch
 check-launch: xdg-shell-protocol.h
 	$(CC) -O0 -g $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) \
 		-o /tmp/ztmetro-launch-test tests/launch-state.c $(shell pkg-config --libs $(PKGS)) -lm
 	/tmp/ztmetro-launch-test
+
+.PHONY: check-lock-media
+check-lock-media: xdg-shell-protocol.h
+	$(CC) -O0 -g $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) \
+		-o /tmp/ztmetro-lock-media-test tests/lock-media.c $(SHELL_TEST_LINK)
+	/tmp/ztmetro-lock-media-test
 
 .PHONY: check-auth
 check-auth: xdg-shell-protocol.h

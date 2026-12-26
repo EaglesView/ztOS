@@ -32,6 +32,10 @@ Phone details are for the Galaxy S9 (starlte) unless an entry says otherwise.
   - the shell that is running and its wlroots version;
   - uptime.
 - This changelog.
+- Feature flags (`ztmetro/ztos-features.h`): work that ships switched off. Each is a
+  switch in Settings > developer tests, kept as `feature_NAME = on` in the config.
+- What is playing on the Metro lock screen, with its cover and back, play or pause and
+  on (`feature_lock_media`, off).
 
 ### Changed
 - An image build writes `/etc/os-release` from `VERSION`, so the two can't drift apart.

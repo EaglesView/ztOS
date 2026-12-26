@@ -42,6 +42,7 @@
 #include "zrnmetrocore.h"
 #include "zrnboard.h"
 #include "../background-apps.h"
+#include "../ztos-features.h"
 
 /* A file in the session's runtime directory: $XDG_RUNTIME_DIR, or
  * /run/user/<our UID> when whatever started us did not set it. */
@@ -185,6 +186,8 @@ enum action {
 	ACT_TOUCH_CLEAR,	/* every dead spot switched back on */
 	ACT_QUICK_SLOT,		/* then one for each of the eight places */
 	ACT_QUICK_LAST = ACT_QUICK_SLOT + 7,
+	ACT_FEATURE,		/* then one for each of ztos-features.h */
+	ACT_FEATURE_LAST = ACT_FEATURE + N_FEATURES - 1,
 };
 
 /* The kinds of touch that can be felt, each with a switch of its own; the
@@ -279,6 +282,7 @@ static struct {
 	bool wowlan_on;		/* wake Waydroid on a push, to decode the notification */
 	char sleep_status[160];	/* the live line from `zrn-sleepd status` */
 	bool dev_demo_tiles, dev_slow, dev_touches, dev_lock;
+	bool features[N_FEATURES];
 	bool about_show_repo;
 	int menu_speed_idx;	/* the UI's animation speed: an index into menu_speeds */
 	int haptic_strength;	/* percent */
@@ -371,7 +375,9 @@ static void config_load(void) {
 		if (line[0] == '#' || !eq) continue;
 		*eq = 0;
 		char *key = trim(line), *val = trim(eq + 1);
-		if (strcmp(key, "start_wallpaper") == 0) {
+		if (feature_set(app.features, key, val)) {
+			continue;
+		} else if (strcmp(key, "start_wallpaper") == 0) {
 			snprintf(app.start_wall, sizeof(app.start_wall), "%s", val);
 		} else if (strcmp(key, "lock_wallpaper") == 0) {
 			snprintf(app.lock_wall, sizeof(app.lock_wall), "%s", val);
@@ -618,7 +624,7 @@ static void auto_load(void) {
 
 static void config_save(void) {
 	static const int timeouts[] = { 30, 60, 180, 300, 0 };
-	enum { N_KEYS = 25 + N_HAPTIC_GROUPS };
+	enum { FEATURE_KEYS = 25 + N_HAPTIC_GROUPS, N_KEYS = FEATURE_KEYS + N_FEATURES };
 	struct { const char *key; char value[300]; bool written; } keys[N_KEYS] = {
 		{ .key = "accent" }, { .key = "columns" }, { .key = "haptics" },
 		{ .key = "brightness" }, { .key = "timeout" }, { .key = "demo_tiles" },
@@ -659,6 +665,10 @@ static void config_save(void) {
 	snprintf(keys[23 + N_HAPTIC_GROUPS].value, 32, "%s", app.theme ? "light" : "dark");
 	keys[24 + N_HAPTIC_GROUPS].key = "frost";
 	snprintf(keys[24 + N_HAPTIC_GROUPS].value, 32, "%d", app.frost ? 1 : 0);
+	for (int i = 0; i < N_FEATURES; i++) {
+		keys[FEATURE_KEYS + i].key = FEATURES[i].key;
+		snprintf(keys[FEATURE_KEYS + i].value, 32, "%s", app.features[i] ? "on" : "off");
+	}
 	snprintf(keys[0].value, 32, "%s", ACCENTS[app.accent].name);
 	snprintf(keys[1].value, 32, "%d", app.columns);
 	snprintf(keys[2].value, 32, "%s", app.haptics ? "on" : "off");
@@ -3298,6 +3308,9 @@ static double draw_dev(cairo_t *cr) {
 	y = picker(cr, y, "Animation speed", speeds, N_MENU_SPEEDS, app.menu_speed_idx, ACT_DEV_MENU_SPEED);
 	y = zmc_switch(cr, y, "Show touches", app.dev_touches, ACT_DEV_TOUCHES);
 	y = zmc_switch(cr, y, "Lock screen on wake", app.dev_lock, ACT_DEV_LOCK);
+	for (int i = 0; i < N_FEATURES; i++) {	/* what is not on for everyone yet */
+		y = zmc_switch(cr, y, FEATURES[i].name, app.features[i], ACT_FEATURE + i);
+	}
 	char demo_flag[256];
 	bool demoloop = access(runtime_file(demo_flag, sizeof(demo_flag), "ztos-demoloop.active"), F_OK) == 0;
 	y = zmc_entry(cr, y, "DemoLoop", demoloop ? "running: tap to stop" : "start the repeating demo", ACT_DEV_DEMOLOOP, 0);
@@ -3412,6 +3425,11 @@ static void activate(int action, int arg) {
 			app.quick[action - ACT_QUICK_SLOT] = arg;
 			config_save();
 		}
+		return;
+	}
+	if (action >= ACT_FEATURE && action <= ACT_FEATURE_LAST) {
+		app.features[action - ACT_FEATURE] = !app.features[action - ACT_FEATURE];
+		config_save();
 		return;
 	}
 	switch (action) {

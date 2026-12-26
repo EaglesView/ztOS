@@ -36,7 +36,7 @@
  * "notifyqh" is the same without alerting; "notifyx ID|ICON|APP|TITLE|TEXT" and
  * "notifyxq" for one that replaces by ID and opens when tapped, "notifyclose ID"
  * to take it away), "media
- * STATE|TITLE|ARTIST|PLAYER". Its own state is in $XDG_RUNTIME_DIR/ztnotifyd.status.
+ * STATE|TITLE|ARTIST|PLAYER|COVER" (COVER a file, or nothing). Its own state is in $XDG_RUNTIME_DIR/ztnotifyd.status.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -235,7 +235,7 @@ static const sd_bus_vtable ztos_vtable[] = {
 /* ---- 2. what is playing ---------------------------------------------------- */
 
 static long media_look_at;	/* a player said something: look, a moment later */
-static char media_told[400];
+static char media_told[700];
 
 static int media_changed(sd_bus_message *m, void *userdata, sd_bus_error *error)
 {
@@ -379,7 +379,7 @@ static void signal_player(const char *name, const char *status, const char *titl
 /* playerctl knows every player's dialect; asked once per change, for all of them. */
 static void media_look(void)
 {
-	char line[1400], out[400], cur[400] = "";
+	char line[1400], out[700], cur[400] = "", art[330] = "";
 	int best = 0;
 	for (int i = 0; i < MAX_PLAYERS; i++)
 		told[i].seen = false;
@@ -403,6 +403,7 @@ static void media_look(void)
 		if (rank > best) {
 			best = rank;
 			snprintf(cur, sizeof(cur), "%s|%s|%s|%s", f[1], f[2], f[3], f[0]);
+			art_path(art, sizeof(art), f[5]);
 		}
 	}
 	if (p)
@@ -426,7 +427,9 @@ static void media_look(void)
 		clean(ti, sizeof(ti), fields[1] ? fields[1] : "");
 		clean(ar, sizeof(ar), fields[2] ? fields[2] : "");
 		clean(pl, sizeof(pl), fields[3] ? fields[3] : "");
-		snprintf(out, sizeof(out), "media %s|%s|%s|%s", st, ti, ar, pl);
+		if (strpbrk(art, "|\n\r"))
+			art[0] = 0;	/* (it would not come through as one field) */
+		snprintf(out, sizeof(out), "media %s|%s|%s|%s|%s", st, ti, ar, pl, art);
 	} else {
 		snprintf(out, sizeof(out), "media none");
 	}
