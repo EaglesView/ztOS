@@ -347,6 +347,12 @@ check-power: xdg-shell-protocol.h
 		-o /tmp/ztmetro-power-test tests/power-key.c $(SHELL_TEST_LINK)
 	/tmp/ztmetro-power-test
 
+.PHONY: check-lock-media
+check-lock-media: xdg-shell-protocol.h
+	$(CC) -O0 -g $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) \
+		-o /tmp/ztmetro-lock-media-test tests/lock-media.c $(SHELL_TEST_LINK)
+	/tmp/ztmetro-lock-media-test
+
 .PHONY: check-auth
 check-auth: xdg-shell-protocol.h
 	$(CC) -O0 -g $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) \

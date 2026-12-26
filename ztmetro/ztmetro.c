@@ -957,6 +957,16 @@ struct zt_server {
 	bool media;			/* there is a player */
 	bool media_playing;
 	char media_title[100], media_artist[80];
+	char media_player[40];		/* its name on the bus, for playerctl */
+	char media_art[330];		/* the cover, a file; "" without one */
+	uint32_t media_rest_ms;		/* when it stopped playing; 0: not seen playing */
+	/* the same on the Metro lock screen, under the status row */
+	struct zt_layer lock_media_layer;
+	bool lock_media_on;
+	int lock_media_pressed;		/* the button under the finger, -1 none */
+	float lock_media_x;		/* where the panel was last drawn (view points) */
+	cairo_surface_t *lock_media_cover;
+	char lock_media_cover_of[330];	/* the file it was made from */
 	struct zt_layer volume_layer;
 	struct wl_event_source *volume_timer;
 	struct wl_event_source *volume_repeat_timer, *volume_pip_timer;
@@ -8810,6 +8820,156 @@ static void lock_status_redraw(struct zt_server *server) {
 	}
 }
 
+/* What is playing, on the lock screen: the cover, the track and who it is by,
+ * and back, play or pause, on. It is there while something plays and for a
+ * while after a pause, so that a player left open does not sit there for good. */
+#define LOCK_MEDIA_H	104.0
+#define LOCK_MEDIA_Y	(STATUS_H + 12.0)
+#define LOCK_MEDIA_REST	(10 * 60 * 1000)
+#define LOCK_MEDIA_HIT	10	/* zt_touch.index on its buttons: this and 0 to 2 */
+
+static double banner_h(struct zt_server *server);
+
+static double lock_media_w(struct zt_server *server) {
+	return fmin(view_w(server) - 24.0, 420.0);
+}
+
+/* The middle of button k, in the panel, and how wide each one's place is. */
+static double lock_media_button(struct zt_server *server, int k, double *place) {
+	double x0 = LOCK_MEDIA_H, w = fmin((lock_media_w(server) - x0) / 3, 64);	/* (the first ring under the title) */
+	if (place) *place = w;
+	return x0 + w * k + w / 2;
+}
+
+/* The button at a point of the view, -1 for none. The volume's banner, down
+ * over them, hides them from the finger too. */
+static int lock_media_at(struct zt_server *server, double x, double y) {
+	if (!server->lock_media_on || server->pc_pad || server->lock_y < -0.5f ||
+			(server->volume_y > (float)-banner_h(server) + 1.0f && y < banner_h(server) + server->volume_y)) {
+		return -1;
+	}
+	x -= server->lock_media_x;
+	y -= LOCK_MEDIA_Y;
+	for (int k = 0; k < 3 && y >= LOCK_MEDIA_H - 56 && y <= LOCK_MEDIA_H + 4; k++) {
+		double place, cx = lock_media_button(server, k, &place);
+		if (fabs(x - cx) <= place / 2) return k;
+	}
+	return -1;
+}
+
+static void draw_lock_media(struct zt_server *server) {
+	bool on = !retro_on(server) && server->media && (server->media_playing ||
+		(server->media_rest_ms && now_ms() - server->media_rest_ms < LOCK_MEDIA_REST));
+	if (!on) {
+		if (server->lock_media_on) damage(server);
+		server->lock_media_on = false;
+		return;
+	}
+	server->lock_media_on = true;
+	int px = (int)ceil(LOCK_MEDIA_H * server->scale);
+	struct stat st;
+	if (strcmp(server->lock_media_cover_of, server->media_art) != 0 || (server->lock_media_cover &&
+			cairo_image_surface_get_width(server->lock_media_cover) != px)) {
+		if (server->lock_media_cover) cairo_surface_destroy(server->lock_media_cover);
+		server->lock_media_cover = server->media_art[0] && stat(server->media_art, &st) == 0 &&
+			S_ISREG(st.st_mode) && st.st_size < (4 << 20) ? image_cover(server->media_art, px, px) : NULL;
+		snprintf(server->lock_media_cover_of, sizeof(server->lock_media_cover_of), "%s", server->media_art);
+	}
+	double w = lock_media_w(server);
+	cairo_t *cr;
+	struct zt_buffer *buffer = zt_buffer_create(server, w, LOCK_MEDIA_H, &cr);
+	cairo_set_source_rgba(cr, 0, 0, 0, 0.55);
+	cairo_paint(cr);
+	if (server->lock_media_cover) {
+		cairo_save(cr);
+		cairo_scale(cr, 1.0 / server->scale, 1.0 / server->scale);
+		cairo_set_source_surface(cr, server->lock_media_cover, 0, 0);
+		cairo_paint(cr);
+		cairo_restore(cr);
+	} else {
+		set_rgb(cr, server->accent);
+		cairo_rectangle(cr, 0, 0, LOCK_MEDIA_H, LOCK_MEDIA_H);
+		cairo_fill(cr);
+		cairo_set_source_rgb(cr, 1, 1, 1);
+		draw_icon(cr, "music", LOCK_MEDIA_H / 2, LOCK_MEDIA_H / 2, 44);
+	}
+	double tx = LOCK_MEDIA_H + 12, tw = w - tx - 10;
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	draw_text(cr, server->media_title[0] ? server->media_title : "Unknown", FONT_SEMIBOLD, 15.5, tx, 7, tw, 0, false);
+	cairo_set_source_rgba(cr, 1, 1, 1, 0.75);
+	draw_text(cr, server->media_artist, FONT_REGULAR, 13, tx, 28, tw, 0, false);
+	double cy = LOCK_MEDIA_H - 29;
+	for (int k = 0; k < 3; k++) {
+		double place, cx = lock_media_button(server, k, &place), rad = fmin(20, place / 2 - 3);
+		cairo_set_source_rgb(cr, 1, 1, 1);
+		cairo_new_sub_path(cr);
+		cairo_arc(cr, cx, cy, rad, 0, 2 * M_PI);
+		if (server->lock_media_pressed == k) {
+			cairo_fill(cr);
+			cairo_set_source_rgb(cr, 0, 0, 0);
+		} else {
+			cairo_set_line_width(cr, 2);
+			cairo_stroke(cr);
+		}
+		if (k == 1 && server->media_playing) {
+			cairo_rectangle(cr, cx - 6, cy - 7.5, 4, 15);
+			cairo_rectangle(cr, cx + 2, cy - 7.5, 4, 15);
+		} else if (k == 1) {
+			cairo_move_to(cr, cx - 5, cy - 8.5);
+			cairo_line_to(cr, cx + 8, cy);
+			cairo_line_to(cr, cx - 5, cy + 8.5);
+			cairo_close_path(cr);
+		} else {
+			/* two triangles and a bar: back to the left, on to the right */
+			double d = k == 0 ? -1 : 1;
+			for (int j = 0; j < 2; j++) {
+				double x0 = cx - d * 8 + d * j * 7;
+				cairo_move_to(cr, x0, cy - 6);
+				cairo_line_to(cr, x0 + d * 7, cy);
+				cairo_line_to(cr, x0, cy + 6);
+				cairo_close_path(cr);
+			}
+			cairo_rectangle(cr, cx + d * 7 - 1, cy - 6, 2, 12);
+		}
+		cairo_fill(cr);
+	}
+	zt_buffer_show(server, &server->lock_media_layer, buffer, cr, w, LOCK_MEDIA_H);
+}
+
+/* It plays, or rests: said by the player, or by a button until it says so. */
+static void media_playing_set(struct zt_server *server, bool playing) {
+	if (playing) {
+		server->media_rest_ms = 0;
+	} else if (server->media_playing) {
+		server->media_rest_ms = now_ms();
+		if (!server->media_rest_ms) server->media_rest_ms = 1;	/* (0 is "not seen playing") */
+	}
+	server->media_playing = playing;
+}
+
+/* The finger is on a button of the lock's player (-1: on none any more). */
+static void lock_media_press(struct zt_server *server, int k) {
+	if (server->lock_media_pressed != k) {
+		server->lock_media_pressed = k;
+		draw_lock_media(server);
+	}
+}
+
+static void lock_media_tap(struct zt_server *server, int k) {
+	static const char *const what[] = { "previous", "play-pause", "next" };
+	hap(server, HAP_TAP, HG_SYSTEM);
+	/* the player that is shown, which need not be playerctl's own first */
+	if (server->media_player[0]) {
+		run_detached("playerctl", "-p", server->media_player, what[k]);
+	} else {
+		run_detached("playerctl", what[k], NULL, NULL);
+	}
+	if (k == 1) {
+		media_playing_set(server, !server->media_playing);
+		draw_lock_media(server);
+	}
+}
+
 static void draw_lock(struct zt_server *server) {
 	cairo_t *cr;
 	struct zt_buffer *buffer = retro_on(server) ? zt_buffer_create(server, server->width, server->height, &cr) :
@@ -8875,6 +9035,7 @@ static void draw_lock(struct zt_server *server) {
 	 * that a notification arriving moves them without redrawing the photo */
 	draw_lock_clock(server);
 	draw_lock_notes(server);
+	draw_lock_media(server);
 	lock_lift_sync(server, false);
 }
 
@@ -16779,7 +16940,7 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 				hap(server, HAP_TAP, HG_SYSTEM);
 				run_detached("playerctl", what[k], NULL, NULL);
 				if (k == 1) {
-					server->media_playing = !server->media_playing;	/* until it says so itself */
+					media_playing_set(server, !server->media_playing);	/* until it says so itself */
 					draw_volume(server);
 					damage(server);
 				}
@@ -16829,6 +16990,11 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 		if (server->pc_pad && !retro_on(server)) {
 			pc_touch_down(server, p, x, y);	/* (the pad is laid out in the view) */
 			return;
+		}
+		if (!retro_on(server)) {
+			int k = lock_media_at(server, x, y);
+			if (k >= 0) p->index = LOCK_MEDIA_HIT + k;
+			lock_media_press(server, k);
 		}
 		if (!retro_on(server)) pc_status_refresh(server);	/* fresh by the time the swipe ends */
 		if (retro_on(server)) {
@@ -17349,6 +17515,10 @@ static void touch_update(struct zt_server *server, int32_t id, double px, double
 			break;
 		}
 		if (p->moved && server->locked) {
+			if (p->index >= LOCK_MEDIA_HIT) {	/* slid off the button: a swipe like any other */
+				p->index = -1;
+				lock_media_press(server, -1);
+			}
 			/* it goes up with the finger, and no lower than where it sits
 			 * (in the view: upright on a phone, turned with the panel's turn) */
 			server->lock_y = y < p->y0 ? (float)(y - p->y0) : 0.0f;
@@ -17711,7 +17881,14 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 		}
 		break;
 	case ROLE_LOCK:
+		lock_media_press(server, -1);
 		if (!server->locked) {
+			break;
+		}
+		if (p->index >= LOCK_MEDIA_HIT && !retro_on(server)) {
+			if (!cancelled && !p->moved && !server->pc_pad) {
+				lock_media_tap(server, p->index - LOCK_MEDIA_HIT);
+			}
 			break;
 		}
 		if (server->pc_pad && !retro_on(server)) {
@@ -19115,9 +19292,9 @@ static void ctl_command(struct zt_server *server, char *line) {
 		server->audio_active = id != 0;
 		server->audio_known = true;
 	} else if (strncmp(line, "media ", 6) == 0) {
-		/* media STATE|TITLE|ARTIST|PLAYER, or media none (ztnotifyd) */
-		char *f[4] = { line + 6, "", "", "" };
-		for (int k = 1; k < 4; k++) {
+		/* media STATE|TITLE|ARTIST|PLAYER|COVER, or media none (ztnotifyd) */
+		char *f[5] = { line + 6, "", "", "", "" };
+		for (int k = 1; k < 5; k++) {
 			char *bar = strchr(f[k - 1], '|');
 			if (!bar) {
 				break;
@@ -19128,11 +19305,18 @@ static void ctl_command(struct zt_server *server, char *line) {
 		bool was = server->media, played = server->media_playing;
 		bool new_track = strcmp(server->media_title, f[1]) != 0;
 		server->media = strcmp(f[0], "none") != 0 && f[0][0];
-		server->media_playing = strcmp(f[0], "Playing") == 0;
+		if (!server->media) server->media_playing = false, server->media_rest_ms = 0;
+		media_playing_set(server, strcmp(f[0], "Playing") == 0);
 		snprintf(server->media_title, sizeof(server->media_title), "%s", server->media ? f[1] : "");
 		snprintf(server->media_artist, sizeof(server->media_artist), "%s", server->media ? f[2] : "");
+		snprintf(server->media_player, sizeof(server->media_player), "%s", server->media ? f[3] : "");
+		snprintf(server->media_art, sizeof(server->media_art), "%s", server->media ? f[4] : "");
 		if (server->width > 0 && server->screen_on) {
-			if (server->media && server->media_playing && (!was || !played || new_track)) {
+			if (server->locked) {
+				draw_lock_media(server);	/* (off, it is drawn as the screen comes on) */
+			}
+			if (server->media && server->media_playing && (!was || !played || new_track) &&
+					!(server->locked && server->lock_media_on)) {
 				/* something started: the banner comes down to say what */
 				draw_volume(server);
 				animate(server, &server->volume_y, 0.0f, 140, 0, false);
@@ -23992,6 +24176,11 @@ static void render_frame(struct zt_server *server) {
 			layer_draw(server, &server->lock_note_layer, lock_dx,
 				server->lock_y + (float)LOCK_NOTE_Y(server) + LOCK_LIFT * (1.0f - lift) + lock_dy, lift);
 		}
+		if (server->lock_media_on && server->lock_media_layer.tex && !server->pc_pad) {
+			server->lock_media_x = lock_dx + 12.0f;
+			layer_draw(server, &server->lock_media_layer, server->lock_media_x,
+				server->lock_y + (float)LOCK_MEDIA_Y, 1.0f);
+		}
 		if (!lock_bar_turned) {
 			plug_over(server, server->lock_y, true);
 		}
@@ -24828,6 +25017,7 @@ int main(int argc, char *argv[]) {
     server.auth_fd = -1;
 	server.tapped = -1;
 	server.tapped_item = -1;
+	server.lock_media_pressed = -1;
 	server.edit = -1;
 	server.menu_item = -1;
 	server.osk_box_bottom = -1;
