@@ -24,7 +24,9 @@
  *     app around it. Here PipeWire is asked, through `pactl subscribe`, to
  *     say when streams change (no polling); only uncorked playback and
  *     recording streams count; the playing process is found in its app by
- *     its cgroup, so the whole app is exempt; and the exemption lasts 10 s
+ *     its cgroup, so the whole app is exempt (a stream that names no
+ *     process, as those of programs speaking PipeWire's own protocol do,
+ *     is known by the client it belongs to); and the exemption lasts 10 s
  *     past the end of playback, so the gap between two tracks does not
  *     pause the player.
  *   - Only the core shell (ztMETRO and its ztos-* helpers, such as the
@@ -370,8 +372,73 @@ static long wd_call_next(void) {
 	return -1;
 }
 
+/* The whole of what "pactl -f json list KIND" says, false when it did not run. */
+static bool pactl_list(char *kind, char *out, size_t size) {
+	char *argv[] = { "pactl", "-f", "json", "list", kind, NULL };
+	int fd;
+	pid_t child = pactl(argv, &fd);
+	if (child < 0) {
+		return false;
+	}
+	size_t len = 0;
+	ssize_t n;
+	while (len < size - 1 && (n = read(fd, out + len, size - 1 - len)) > 0) {
+		len += n;
+	}
+	out[len] = 0;
+	close(fd);
+	waitpid(child, NULL, 0);
+	return true;
+}
+
+/* The number of a property written "key":"123", 0 without one. */
+static int json_number(const char *obj, const char *key) {
+	const char *at = strstr(obj, key);
+	return at ? atoi(at + strlen(key)) : 0;
+}
+
+/* Streams playing with no process id of their own (mpv's PipeWire output,
+ * GStreamer's: only pipewire-pulse writes it on the stream). Their client has
+ * it. Without this look they counted as silent, and with the screen off their
+ * app was paused in the middle of its song. */
+static void audio_by_client(const int *clients, int n_clients) {
+	static char json[262144];
+	if (!n_clients || !pactl_list("clients", json, sizeof(json))) {
+		return;
+	}
+	for (char *obj = strstr(json, "\"index\":"); obj; ) {
+		char *next = strstr(obj + 8, "\"index\":");
+		if (next) {
+			*next = 0;
+		}
+		int index = atoi(obj + 8);
+		for (int i = 0; i < n_clients; i++) {
+			if (clients[i] != index) {
+				continue;
+			}
+			/* what it says of itself, else who PipeWire saw connecting (in
+			 * a sandbox the first is a number of the sandbox's own) */
+			int pid = json_number(obj, "\"application.process.id\":\"");
+			struct app *a = pid > 0 ? app_holding(pid) : NULL;
+			if (!a && (pid = json_number(obj, "\"pipewire.sec.pid\":\"")) > 0) {
+				a = app_holding(pid);
+			}
+			if (a) {
+				a->audio = true;
+				a->audio_until = 0;
+			}
+			break;
+		}
+		if (next) {
+			*next = '"';
+		}
+		obj = next;
+	}
+}
+
 /* Which apps have a stream that is playing (or recording) now. */
 static void audio_scan(void) {
+	int unnamed[32], n_unnamed = 0;	/* the clients of streams with no process id */
 	wd_mic = wd_out = false;
     if (waydroid.audio) {
         waydroid.audio = false;
@@ -386,21 +453,10 @@ static void audio_scan(void) {
 		}
 	}
 	for (int k = 0; k < 2; k++) {
-		char *argv[] = { "pactl", "-f", "json", "list", kinds[k], NULL };
-		int fd;
-		pid_t child = pactl(argv, &fd);
-		if (child < 0) {
+		static char json[65536];
+		if (!pactl_list(kinds[k], json, sizeof(json))) {
 			continue;
 		}
-		static char json[65536];
-		size_t len = 0;
-		ssize_t n;
-		while (len < sizeof(json) - 1 && (n = read(fd, json + len, sizeof(json) - 1 - len)) > 0) {
-			len += n;
-		}
-		json[len] = 0;
-		close(fd);
-		waitpid(child, NULL, 0);
 		/* one object per stream, each starting with its "index" */
 		for (char *obj = strstr(json, "\"index\":"); obj; ) {
 			char *next = strstr(obj + 8, "\"index\":");
@@ -427,6 +483,11 @@ static void audio_scan(void) {
 					a->audio = true;
 					a->audio_until = 0;
 				}
+			} else if (strstr(obj, "\"corked\":false")) {
+				int client = json_number(obj, "\"client\":\"");
+				if (client > 0 && n_unnamed < 32) {
+					unnamed[n_unnamed++] = client;
+				}
 			}
 			if (next) {
 				*next = '"';
@@ -434,6 +495,7 @@ static void audio_scan(void) {
 			obj = next;
 		}
 	}
+	audio_by_client(unnamed, n_unnamed);
 	if (wd_mic && !wd_mic_since) {
 		wd_mic_since = now_ms();
 	}
