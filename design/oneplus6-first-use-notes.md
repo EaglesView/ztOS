@@ -40,8 +40,11 @@ size" and "Size of other apps" (Qt and GTK apps, 115% by default).
    with them, and Voice Call (earpiece only) was all that was left. The
    two mics are out of the device overlay's HiFi.conf for now; HiFi is back
    with the speaker as the default output. The amp's levels are now set
-   (0 dB digital, 21 dB gain); still somewhat quiet without Android's
-   speaker protection DSP. Old note: PipeWire is at 100%; look at the ALSA mixer
+   (0 dB digital, 21 dB gain). Still very faint until 2026-12-26: the kernel
+   offers S24_LE, which the DSP plays far too quietly; the overlay's
+   51-ztos-oneplus6-s16.conf keeps PipeWire to 16 bits, confirmed louder and
+   clean by ear. The 21 dB was set to make up for this and could go back to
+   the driver's 18 dB: there is no speaker protection here. Old note: PipeWire is at 100%; look at the ALSA mixer
    and the UCM files in the device overlay. 6T builds report the same.
 8. ✅ **Settings missing from the app list** (Shell). Probably cheap: it is
    pinned, so it exists.
