@@ -14755,12 +14755,19 @@ static void perf_tell(const char *command) {
  * out of thirty, and goes again two seconds after the last press. */
 /* The audio outputs, for the banner's last row. pactl is asked in the
  * background, into $XDG_RUNTIME_DIR/ztos-outputs ("*|name|description" for the
- * default, "-|..." for the others), and the banner only reads that file, so
- * drawing never waits on PipeWire. */
+ * one that plays, "-|..." for the others), and the banner only reads that file,
+ * so drawing never waits on PipeWire. The sound engine (ztos-soundd) is not one
+ * to choose: it plays into one of the others, which it names in its state. Nor
+ * is a jack with nothing in it. */
 #define OUTPUTS_SH \
 	"d=$(pactl get-default-sink 2>/dev/null); f=$XDG_RUNTIME_DIR/ztos-outputs; " \
-	"pactl list sinks 2>/dev/null | awk -v d=\"$d\" '/^\\tName:/ { n = $2 } " \
-	"/^\\tDescription:/ { sub(/^\\tDescription: /, \"\"); print (n == d ? \"*\" : \"-\") \"|\" n \"|\" $0 }' " \
+	"[ \"$d\" != ztos-eq ] || d=$(sed -n 's/.*\"target\": \"\\([^\"]*\\)\".*/\\1/p' \"$XDG_RUNTIME_DIR/ztos-sound-state.json\"); " \
+	"LC_ALL=C pactl list sinks 2>/dev/null | awk -v d=\"$d\" '" \
+	"function put() { if (n != \"\" && n != \"ztos-eq\" && !(p != \"\" && (p in gone))) print (n == d ? \"*\" : \"-\") \"|\" n \"|\" t; n = p = \"\"; split(\"\", gone) } " \
+	"/^Sink #/ { put() } /^\\tName:/ { n = $2 } " \
+	"/^\\tDescription:/ { sub(/^\\tDescription: /, \"\"); t = $0 } " \
+	"/^\\t\\t.*, not available\\)/ { sub(/^\\t\\t/, \"\"); sub(/: .*/, \"\"); gone[$0] = 1 } " \
+	"/^\\tActive Port:/ { sub(/^\\tActive Port: /, \"\"); p = $0 } END { put() }' " \
 	"> \"$f.new\" && mv \"$f.new\" \"$f\""
 static void outputs_refresh(void) {
 	run_detached("sh", "-c", OUTPUTS_SH, NULL);
@@ -14788,8 +14795,10 @@ static int outputs_read(struct output_entry *out) {
 	return n;
 }
 
-/* The next output: made the default, and what plays now moved to it. The name
- * reaches the shell as $0, never inside the command. */
+/* The next output: made the default, and what plays now moved to it. With the
+ * sound engine up that is all it takes: it sees the default move, plays there
+ * and takes the default back. Its own stream must not be moved with the rest.
+ * The name reaches the shell as $0, never inside the command. */
 static void output_next(struct zt_server *server) {
 	struct output_entry out[MAX_OUTPUTS];
 	int n = outputs_read(out), cur = 0;
@@ -14801,8 +14810,9 @@ static void output_next(struct zt_server *server) {
 		if (out[i].current) cur = i;
 	}
 	const char *to = out[(cur + 1) % n].name;
-	run_detached("sh", "-c", "pactl set-default-sink \"$0\" && "
-		"pactl list short sink-inputs | cut -f1 | while read -r i; do pactl move-sink-input \"$i\" \"$0\"; done; "
+	run_detached("sh", "-c", "if pactl list short sinks | cut -f2 | grep -qx ztos-eq; then pactl set-default-sink \"$0\"; sleep 2; "
+		"else pactl set-default-sink \"$0\" && "
+		"pactl list short sink-inputs | cut -f1 | while read -r i; do pactl move-sink-input \"$i\" \"$0\"; done; fi; "
 		OUTPUTS_SH, to);
 	/* the file says so in a moment; the banner says so now */
 	char path[256];
