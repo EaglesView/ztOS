@@ -12997,6 +12997,7 @@ static const struct { const char *page, *title, *words; } HYPER_SETTINGS[] = {
 	{ "audio", "ringtones + sounds", "volume sound ringtone vibrate media" },
 	{ "battery", "battery", "power saver charge" },
 	{ "keyboard", "keyboard", "typing key height key sound" },
+	{ "defaults", "default apps", "browser email music video photos files open with links" },
 	{ "haptics", "haptics", "vibration feedback" },
 	{ "quick", "notifications + actions", "quick actions action centre" },
 	{ "date", "date + time", "clock time zone" },

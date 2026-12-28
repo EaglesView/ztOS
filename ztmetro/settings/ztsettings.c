@@ -89,6 +89,7 @@ enum page {
 	PAGE_TOUCH,	/* touch screen: show touches, the touch map, its dead spots */
 	PAGE_WALLGET,	/* background photos from open collections: wallget.h */
 	PAGE_DROIDLOOM,	/* Droidloom Android runtime on/off, status and restart */
+	PAGE_DEFAULTS,	/* the app for web links, music, photos...: defaultspage.h */
 };
 
 enum action {
@@ -96,6 +97,7 @@ enum action {
 	ACT_PC_TOGGLE = 800, ACT_PC_CHANGE, ACT_PC_KEY, ACT_PC_BOX, ACT_PC_SUBMIT, ACT_PC_KIND, ACT_PC_ARCHIVE,
 	ACT_PC_KEY_DONE, ACT_PC_KEY_SAVE,
 	ACT_RINGTONE = 700,
+	ACT_DEFAULT_APP = 650,	/* and on: one picker for each kind of app */
 	ACT_APP_SELECT = 600, ACT_APP_BACKGROUND, ACT_APP_BATCH,
 	ACT_DATE_AUTO = 500, ACT_DATE_FIELD, ACT_DATE_REGION, ACT_DATE_SAVE, ACT_DATE_SYNC, ACT_DATE_LANG,
 	ACT_NONE = 0,
@@ -1359,6 +1361,8 @@ static double draw_app_detail(cairo_t *cr) {
 	return y;
 }
 
+#include "defaultspage.h"
+
 /* The hub's second tab: what belongs to the system's own programs. */
 static double draw_apps(cairo_t *cr) {
 	double y = zmc_pivot_next(cr, "applications", "system", ACT_OPEN_PAGE, PAGE_MAIN);
@@ -1369,6 +1373,7 @@ static double draw_apps(cairo_t *cr) {
 		droidloom_summary(detail, sizeof(detail));
 		y = zmc_entry(cr, y, "droidloom", detail, ACT_OPEN_PAGE, PAGE_DROIDLOOM);
 	}
+	y = zmc_entry(cr, y, "default apps", "web browser, music, photos and more", ACT_OPEN_PAGE, PAGE_DEFAULTS);
 	y = zmc_entry(cr, y, "keyboard", app.haptics ? "vibrate on touch: on" : "vibrate on touch: off",
 		ACT_OPEN_PAGE, PAGE_KEYBOARD);
 
@@ -3459,6 +3464,7 @@ static double render_page_content(cairo_t *cr, int p) {
 	case PAGE_MAIN: return draw_main(cr);
 	case PAGE_APPS: return draw_apps(cr);
 	case PAGE_INSTALLED_APPS: return draw_installed_apps(cr);
+	case PAGE_DEFAULTS: return draw_defaults(cr);
 	case PAGE_APP_DETAIL: return draw_app_detail(cr);
 	case PAGE_DROIDLOOM: return draw_droidloom(cr);
 	case PAGE_THEME: return draw_theme(cr);
@@ -3520,6 +3526,7 @@ static bool is_picker(int action) {
 	case ACT_DEV_MENU_SPEED: case ACT_APN_AUTH: case ACT_DATE_REGION: case ACT_DATE_LANG:
 		return true;
 	}
+	if (action >= ACT_DEFAULT_APP && action < ACT_DEFAULT_APP + N_DEF_KINDS) return true;
 	return action >= ACT_QUICK_SLOT && action <= ACT_QUICK_LAST;
 }
 
@@ -3550,6 +3557,11 @@ static void activate(int action, int arg) {
 	}
 	open_picker = 0;
 	if (pc_activate(action, arg)) return;
+	if (action >= ACT_DEFAULT_APP && action < ACT_DEFAULT_APP + N_DEF_KINDS) {
+		def_pick(action - ACT_DEFAULT_APP, arg);
+		zmc_redraw();
+		return;
+	}
 	if (action >= ACT_QUICK_SLOT && action <= ACT_QUICK_LAST) {
 		if (arg >= 0 && arg < N_QUICK) {
 			app.quick[action - ACT_QUICK_SLOT] = arg;
@@ -3641,6 +3653,7 @@ static void activate(int action, int arg) {
 		break;
 	case ACT_OPEN_PAGE:
 		if (arg == PAGE_INSTALLED_APPS) installed_load();
+		if (arg == PAGE_DEFAULTS) { def_error[0] = 0; def_load(); }
 		if (arg == PAGE_MAIN || arg == PAGE_APPS) {
 			hub_tab = arg;	/* where back returns to from a page under it */
 		}
@@ -4484,7 +4497,7 @@ static const struct zmc_app settings = {
  * That is how the look is checked without opening the app on the phone. */
 /* Pages by name: --render PAGE, and `ztsettings PAGE` (Hyperscan opens one). */
 static const struct { const char *name; enum page page; } pages[] = {
-	{ "date", PAGE_DATE }, { "main", PAGE_MAIN }, { "apps", PAGE_APPS }, { "installed-apps", PAGE_INSTALLED_APPS }, { "theme", PAGE_THEME }, { "accents", PAGE_ACCENTS }, { "wallpapers", PAGE_WALLS }, { "wallget", PAGE_WALLGET }, { "display", PAGE_DISPLAY },
+	{ "date", PAGE_DATE }, { "main", PAGE_MAIN }, { "apps", PAGE_APPS }, { "installed-apps", PAGE_INSTALLED_APPS }, { "defaults", PAGE_DEFAULTS }, { "theme", PAGE_THEME }, { "accents", PAGE_ACCENTS }, { "wallpapers", PAGE_WALLS }, { "wallget", PAGE_WALLGET }, { "display", PAGE_DISPLAY },
 	{ "wifi", PAGE_WIFI }, { "bluetooth", PAGE_BLUETOOTH }, { "mobile", PAGE_MOBILE }, { "audio", PAGE_AUDIO },
 	{ "battery", PAGE_BATTERY }, { "cpu", PAGE_CPU }, { "vm", PAGE_VM },
 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
@@ -4507,6 +4520,7 @@ static int render_to_file(const char *name, const char *path) {
 				wifi_load();
 			}
 			if (pages[i].page == PAGE_INSTALLED_APPS) installed_load();
+			if (pages[i].page == PAGE_DEFAULTS) def_load();
 			if (pages[i].page == PAGE_BOOST) ib_render_prepare();
 			if (pages[i].page == PAGE_POWER) sleep_load();
 			if (pages[i].page == PAGE_DROIDLOOM) droidloom_load();
@@ -4541,6 +4555,7 @@ int main(int argc, char **argv) {
 		if (page == PAGE_WIFI) wifi_load();
 		if (page == PAGE_INSTALLED_APPS) installed_load();
 		if (page == PAGE_DROIDLOOM) droidloom_load();
+		if (page == PAGE_DEFAULTS) def_load();
 		if (page == PAGE_WALLGET) wg_start();
 		return zmc_run(&settings, page);
 	}

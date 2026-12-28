@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <gio/gio.h>
+#include "../default-apps.h"
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
@@ -114,6 +115,24 @@ static bool has_suffix(const char *path, const char *suffix) {
 	return a >= b && strcasecmp(path + a - b, suffix) == 0;
 }
 
+/* The app the user chose for this kind of file, in Settings or with "always use",
+ * opens it at once. False: none was chosen, so ask. */
+static bool open_with_chosen(const char *path) {
+	char *type = g_content_type_guess(path, NULL, 0, NULL);
+	char *mime = type ? g_content_type_get_mime_type(type) : NULL;
+	GAppInfo *app = mime ? def_chosen(mime) : NULL;
+	bool opened = false;
+	if (app && def_takes_files(app)) {
+		GList *list = g_list_append(NULL, g_file_new_for_path(path));
+		opened = g_app_info_launch(app, list, NULL, NULL);
+		g_list_free_full(list, g_object_unref);
+	}
+	if (app) g_object_unref(app);
+	g_free(mime);
+	g_free(type);
+	return opened;
+}
+
 static void menu_open_file(const char *path) {
 	handlers_clear();
 	menu_count = 0;
@@ -123,7 +142,7 @@ static void menu_open_file(const char *path) {
 	GList *apps = g_app_info_get_all_for_type(mime_type);
 	for (GList *it = apps; it && n_handlers < MAX_HANDLERS; it = it->next) {
 		GAppInfo *app = it->data;
-		if (!g_app_info_should_show(app) || !g_app_info_supports_files(app)) continue;
+		if (!g_app_info_should_show(app) || !def_takes_files(app)) continue;
 		handlers[n_handlers++] = g_object_ref(app);
 	}
 	g_list_free_full(apps, g_object_unref);
@@ -369,7 +388,15 @@ static void activate(int action, int arg) {
 	}
 	if (action != ACT_FILE || arg < 0 || arg >= n_files || !path_for(files[arg].name, selected)) return;
 	if (has_suffix(selected, ".apk")) { child_start_inspect(selected); return; }
+	if (!open_with_chosen(selected)) menu_open_file(selected);
+}
+
+/* A file held: ask what to open it with, whatever was chosen for its kind. */
+static bool held(int action, int arg) {
+	if (action != ACT_FILE || menu != MENU_NONE || arg < 0 || arg >= n_files || !path_for(files[arg].name, selected) ||
+			has_suffix(selected, ".apk")) return false;
 	menu_open_file(selected);
+	return true;
 }
 
 static bool back(void) {
@@ -400,7 +427,7 @@ static void arrived(int page) {
 
 static const struct zmc_app app = {
 	.app_id = "ztfiles", .title = "Files", .caps = "YOUR FILES",
-	.render = render, .activate = activate, .back = back, .arrived = arrived,
+	.render = render, .activate = activate, .back = back, .arrived = arrived, .hold = held,
 };
 
 int main(int argc, char **argv) {
@@ -418,7 +445,9 @@ int main(int argc, char **argv) {
 		if (slash && slash != path) { size_t n = (size_t)(slash-path); if (n < sizeof(location)) { memcpy(location,path,n); location[n]=0; } }
 		else if (slash == path) snprintf(location,sizeof(location),"/");
 		scan_location();
-		if (has_suffix(path,".apk")) child_start_inspect(path); else menu_open_file(path);
+		if (has_suffix(path,".apk")) child_start_inspect(path);
+		else if (open_with_chosen(path)) return 0;	/* (nothing to ask: no window of ours) */
+		else menu_open_file(path);
 		return zmc_run(&app, 0);
 	}
 	scan_location();

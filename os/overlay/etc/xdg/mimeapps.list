@@ -2,3 +2,4 @@
 [Default Applications]
 x-scheme-handler/http=superscan.desktop
 x-scheme-handler/https=superscan.desktop
+inode/directory=ztfiles.desktop

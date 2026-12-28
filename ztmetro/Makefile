@@ -87,8 +87,8 @@ keyring/zrn-keyring: keyring/zrn-keyring.c
 passcoded/zrn-passcode: passcoded/zrn-passcode.c passcoded/passcode-proto.h
 	$(CC) $(CFLAGS) $(WARN) -o $@ passcoded/zrn-passcode.c
 
-settings/ztsettings: settings/ztsettings.c settings/boostpage.h settings/passcodepage.h settings/wallget.h store/json.c store/json.h passcoded/passcode-proto.h VERSION $(CORE_DEPS)
-	$(APP_BUILD) $(VERSION_FLAGS) -o $@ settings/ztsettings.c store/json.c $(CORE) $(APP_LIBS) -lz
+settings/ztsettings: settings/ztsettings.c settings/boostpage.h settings/passcodepage.h settings/wallget.h settings/defaultspage.h default-apps.h store/json.c store/json.h passcoded/passcode-proto.h VERSION $(CORE_DEPS)
+	$(APP_BUILD) $(shell pkg-config --cflags gio-2.0) $(VERSION_FLAGS) -o $@ settings/ztsettings.c store/json.c $(CORE) $(APP_LIBS) $(shell pkg-config --libs gio-2.0) -lz
 
 devtest/zrndevtest: devtest/zrndevtest.c $(CORE_DEPS)
 	$(APP_BUILD) -o $@ devtest/zrndevtest.c $(CORE) $(APP_LIBS)
@@ -102,7 +102,7 @@ devices/ztdevices: devices/ztdevices.c $(CORE_DEPS)
 	$(APP_BUILD) -o $@ devices/ztdevices.c $(CORE) $(APP_LIBS)
 
 # File browser: the same ZrnMetroCore pages, tilt and turnstile transitions.
-files/ztfiles: files/ztfiles.c $(CORE_DEPS)
+files/ztfiles: files/ztfiles.c default-apps.h $(CORE_DEPS)
 	$(APP_BUILD) $(shell pkg-config --cflags gio-2.0) -o $@ files/ztfiles.c $(CORE) $(APP_LIBS) $(shell pkg-config --libs gio-2.0)
 
 # OSIAL Management: ztOSIAL's interfaces, whether they answer, and the device's capabilities
@@ -337,6 +337,11 @@ check-launch: xdg-shell-protocol.h
 check-handover:
 	$(CC) -O0 -g $(WARN) -D_GNU_SOURCE -o /tmp/ztmetro-handover-test tests/handover.c
 	/tmp/ztmetro-handover-test
+
+.PHONY: check-defaults
+check-defaults:
+	$(CC) -O0 -g $(WARN) -D_GNU_SOURCE $(shell pkg-config --cflags gio-2.0) -o /tmp/ztmetro-defaults-test tests/default-apps.c $(shell pkg-config --libs gio-2.0)
+	/tmp/ztmetro-defaults-test
 
 .PHONY: check-auth
 check-auth: xdg-shell-protocol.h
