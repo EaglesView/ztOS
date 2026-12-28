@@ -18,11 +18,13 @@
 
 enum feature {
 	FEATURE_LOCK_MEDIA,
+	FEATURE_POWER_MENU,
 	N_FEATURES
 };
 
 static const struct { const char *key, *name; } FEATURES[N_FEATURES] = {
 	[FEATURE_LOCK_MEDIA] = { "feature_lock_media", "Music on the lock screen" },
+	[FEATURE_POWER_MENU] = { "feature_power_menu", "Power menu (hold the key)" },
 };
 
 /* One "key = value" of the config file; false when it is not a feature's. */

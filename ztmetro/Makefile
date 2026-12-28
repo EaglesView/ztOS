@@ -336,6 +336,12 @@ check-launch: xdg-shell-protocol.h
 		-o /tmp/ztmetro-launch-test tests/launch-state.c $(shell pkg-config --libs $(PKGS)) -lm
 	/tmp/ztmetro-launch-test
 
+.PHONY: check-power
+check-power: xdg-shell-protocol.h
+	$(CC) -O0 -g $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) \
+		-o /tmp/ztmetro-power-test tests/power-key.c $(SHELL_TEST_LINK)
+	/tmp/ztmetro-power-test
+
 .PHONY: check-lock-media
 check-lock-media: xdg-shell-protocol.h
 	$(CC) -O0 -g $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) \

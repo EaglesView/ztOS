@@ -36,6 +36,8 @@ Phone details are for the Galaxy S9 (starlte) unless an entry says otherwise.
   switch in Settings > developer tests, kept as `feature_NAME = on` in the config.
 - What is playing on the Metro lock screen, with its cover and back, play or pause and
   on (`feature_lock_media`, off).
+- Holding the power key opens a menu with restart and power off; a short press then
+  sleeps the screen as the key comes up (`feature_power_menu`, off).
 
 ### Changed
 - An image build writes `/etc/os-release` from `VERSION`, so the two can't drift apart.

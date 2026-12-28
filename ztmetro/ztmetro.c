@@ -1217,6 +1217,9 @@ struct zt_server {
 	struct wl_list keyboards;
 	struct touch_point touches[MAX_TOUCH];
 	struct wl_event_source *long_press_timer;
+	struct wl_event_source *power_hold_timer;
+	bool power_down;		/* the power key is held, and went down with the screen on */
+	bool power_menu_shown;		/* this hold opened the power menu */
 	struct wl_event_source *press_timer;	/* PRESS_DELAY_MS after a finger came down on Start */
 	int nav_pressed;		/* -1: none */
 	int hwkey_held;			/* the nav button whose own key is down; -1: none */
@@ -15375,6 +15378,12 @@ static void dialog_handle_action(struct zt_server *server, const char *act) {
 		run_detached("reboot", "recovery", NULL, NULL);
 		run_detached("systemctl", "reboot", NULL, NULL);
 		run_detached("/bin/sh", "-c", "sudo -n systemctl reboot --reboot-argument=recovery 2>/dev/null", NULL);
+	} else if (strcmp(act, "power_off") == 0 || strcmp(act, "power_restart") == 0) {
+		/* logind lets the active local session do this; sudo -n where it does not */
+		const char *verb = strcmp(act, "power_off") == 0 ? "poweroff" : "reboot";
+		char cmd[128];
+		snprintf(cmd, sizeof(cmd), "systemctl %s || sudo -n systemctl %s", verb, verb);
+		run_detached("/bin/sh", "-c", cmd, NULL);
 	} else if (strcmp(act, "stop_sensorhub") == 0) {
 		pipe_tell("/run/ztoscoru.ctl", "stop_sensorhub\n");
 		run_detached("/bin/sh", "-c",
@@ -19740,6 +19749,25 @@ static bool ringing_key(struct zt_server *server, uint32_t keycode) {
 	return true;
 }
 
+/* How long the power key is held before the power menu opens. logind's
+ * HandlePowerKeyLongPress (poweroff, after its own few seconds) stays the
+ * fallback for a shell that no longer answers. */
+#define POWER_HOLD_MS	600
+
+static int power_hold_fired(void *data) {
+	struct zt_server *server = data;
+	if (!server->power_down || !server->screen_on) {
+		return 0;
+	}
+	server->power_menu_shown = true;
+	activity(server);
+	hap(server, HAP_HEAVY, HG_SYSTEM);
+	/* a tap below the dialog closes it: that is the cancel */
+	dialog_show(server, "power", "Tap outside to cancel.", "restart", "power_restart",
+		"power off", "power_off");
+	return 0;
+}
+
 static void keyboard_handle_key(struct wl_listener *listener, void *data) {
 	struct zt_keyboard *keyboard = wl_container_of(listener, keyboard, key);
 	struct zt_server *server = keyboard->server;
@@ -19759,15 +19787,30 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
 		return;
 	}
 	if (event->keycode == KEY_POWER) {
-		/* the power key sleeps and wakes the screen, and goes no further */
+		/* The power key sleeps and wakes the screen, and goes no further.
+		 * With the power menu it sleeps it as the key comes up, not as it
+		 * goes down, which leaves room to tell a hold: that opens the menu. */
 		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+			bool at_ear = server->prox_blank;
 			/* blank at the ear: the screen goes off properly (the display
 			 * is already dark; screen_set does the rest) */
 			server->prox_blank = false;
 			server->prox_guard_until = 0;
+			server->power_down = server->features[FEATURE_POWER_MENU] && server->screen_on && !at_ear;
+			if (server->power_down) {
+				server->power_menu_shown = false;
+				wl_event_source_timer_update(server->power_hold_timer, POWER_HOLD_MS);
+				return;
+			}
 			screen_set(server, !server->screen_on);
 			if (server->screen_on) {
 				activity(server);
+			}
+		} else if (server->power_down) {
+			server->power_down = false;
+			wl_event_source_timer_update(server->power_hold_timer, 0);
+			if (!server->power_menu_shown) {
+				screen_set(server, false);
 			}
 		}
 		return;
@@ -25127,6 +25170,7 @@ int main(int argc, char *argv[]) {
 	wlr_seat_set_keyboard(server.seat, &server.vkbd);
 
 	server.long_press_timer = wl_event_loop_add_timer(server.loop, long_press_fired, &server);
+	server.power_hold_timer = wl_event_loop_add_timer(server.loop, power_hold_fired, &server);
 	server.hwkey_timer = wl_event_loop_add_timer(server.loop, hwkey_held_fired, &server);
 	server.press_timer = wl_event_loop_add_timer(server.loop, press_fired, &server);
 	server.key_repeat_timer = wl_event_loop_add_timer(server.loop, key_repeat_fired, &server);
