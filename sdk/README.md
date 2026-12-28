@@ -229,3 +229,7 @@ tapping the tile of a running SDK app brings it back.
 - **While a list moves, it shows its picture.** Widgets that change during a
   scroll (a clock ticking, a download bar) show the change when the list
   stops.
+
+### Approximate Wi-Fi positioning
+
+Use [ztos.location](../services/location/README.md) from a worker thread for opt-in, one-shot Wi-Fi location. Check the returned radius and freshness. The service may be absent on earlier images.

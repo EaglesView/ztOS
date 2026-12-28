@@ -45,7 +45,7 @@ ZTMETRO_VERSION := $(shell tr -d ' \n' < VERSION 2>/dev/null)
 ZTMETRO_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
 VERSION_FLAGS = -DZTMETRO_VERSION='"$(ZTMETRO_VERSION)"' -DZTMETRO_COMMIT='"$(ZTMETRO_COMMIT)"'
 
-ztmetro: ztmetro.c auth/prompt.c $(wildcard desk/*.c desk/*.h) xdg-shell-protocol.h VERSION $(RETRO_DEPS) $(DM_WRAP)
+ztmetro: ztmetro.c navigation.h location.h auth/prompt.c $(wildcard desk/*.c desk/*.h) xdg-shell-protocol.h VERSION $(RETRO_DEPS) $(DM_WRAP)
 	$(CC) $(CFLAGS) $(WARN) -DWLR_USE_UNSTABLE -I. $(VERSION_FLAGS) $(shell pkg-config --cflags $(PKGS)) $(IAL_FLAGS) \
 		-o $@ ztmetro.c $(RETRO) $(DM_WRAP) $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(PKGS)) $(IAL_LIBS) -lm -lpthread
 
@@ -120,7 +120,7 @@ osial/ztosial: osial/ztosial.c $(CORE_DEPS)
 power/ztpower: power/ztpower.c $(CORE_DEPS)
 	$(APP_BUILD) -o $@ power/ztpower.c $(CORE) $(APP_LIBS)
 
-perfd/zrnperfd: perfd/zrnperfd.c perfd/tickle.c perfd/tickle.h background-apps.h ztos-user.h perfd/iblog.c perfd/iblog.h perfd/ibnet.c perfd/ibnet.h perfd/perfial.c perfd/perfial.h
+perfd/zrnperfd: navigation.h perfd/zrnperfd.c perfd/tickle.c perfd/tickle.h background-apps.h ztos-user.h perfd/iblog.c perfd/iblog.h perfd/ibnet.c perfd/ibnet.h perfd/perfial.c perfd/perfial.h
 	$(CC) $(CFLAGS) $(WARN) -o $@ perfd/zrnperfd.c perfd/tickle.c perfd/iblog.c perfd/ibnet.c perfd/perfial.c -lm
 
 touchkeyd/ztos-touchkeyd: touchkeyd/ztos-touchkeyd.c
@@ -324,7 +324,7 @@ install-desktop: $(DESKTOP)
 	fc-cache -f >/dev/null 2>&1 || true
 
 clean:
-	rm -f sound/ztsound osial/ztosial auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps xdg-shell-protocol.h settings/ztsettings devtest/zrndevtest devices/ztdevices power/ztpower perfd/zrnperfd passcoded/zrn-passcoded passcoded/zrn-passcode touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd coru/ztoscoru notifyd/ztnotifyd splash/ztos-splash \
+	rm -f tests/navigation-test sound/ztsound osial/ztosial auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps xdg-shell-protocol.h settings/ztsettings devtest/zrndevtest devices/ztdevices power/ztpower perfd/zrnperfd passcoded/zrn-passcoded passcoded/zrn-passcode touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd coru/ztoscoru notifyd/ztnotifyd splash/ztos-splash \
 		phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles store/ztstore camera/ztcamera core/viewporter-protocol.c core/viewporter-client-protocol.h \
 		core/xdg-shell-client-protocol.h core/xdg-shell-protocol.c
 
@@ -371,3 +371,9 @@ auth/ztos-polkit-agent: auth/ztos-polkit-agent.c
 # ZroovMusic UI; playback is zroovd (zroovmusic/engine).
 zroovmusic/ztzroovmusic: zroovmusic/ztzroovmusic.c zroovmusic/zv-icons.h $(CORE_DEPS)
 	$(APP_BUILD) -o $@ zroovmusic/ztzroovmusic.c store/json.c $(CORE) $(APP_LIBS) -lpthread -lm -lz
+
+.PHONY: check-navigation
+check-navigation: xdg-shell-protocol.h
+	$(CC) -O0 -g $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) \
+		-o tests/navigation-test tests/navigation.c $(SHELL_TEST_LINK)
+	tests/navigation-test

@@ -111,6 +111,8 @@
 #include <wlr/util/edges.h>
 #include <wlr/util/log.h>
 #include <wlr/version.h>
+#include "navigation.h"
+#include "location.h"
 #include <xkbcommon/xkbcommon.h>
 
 /* the Makefile's, from VERSION and git */
@@ -138,7 +140,7 @@ static void publish_version(void) {
 	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
 	FILE *f = fopen(tmp, "w");
 	if (!f) return;
-	fprintf(f, "version=%s\ncommit=%s\nwlroots=%s\npid=%d\n", ZTMETRO_VERSION, ZTMETRO_COMMIT,
+	fprintf(f, "version=%s\ncommit=%s\nwlroots=%s\npid=%d\nnavigation=1\n", ZTMETRO_VERSION, ZTMETRO_COMMIT,
 		WLR_VERSION_STR, (int)getpid());
 	if (fclose(f) == 0) rename(tmp, path);
 	else unlink(tmp);
@@ -353,6 +355,7 @@ struct tile {
 	struct zt_layer sweep_layer[3];
 	double sweep_w[3];		/* the whole line, points; 0: it fits */
 	uint32_t sweep_since;		/* when the back last came round */
+	char live_session[33];
 	int64_t live_mtime;	/* ns: an app may write twice in a second */
 	struct zt_layer back_layer;
 	float flip;		/* degrees about its horizontal axis: 0 front, 180 back */
@@ -1176,6 +1179,7 @@ struct zt_server {
 	bool menu_open;		/* a row was held: pin to Start, or unpin */
 	int menu_item;
 	bool menu_unpin;
+	bool menu_navigation;
 	int menu_rows;		/* pin (and, for an SDK app, uninstall) */
 	bool menu_confirm;	/* "uninstall" was tapped once: the next tap does it */
 	enum app_uninstall_kind menu_remove_kind;
@@ -1321,6 +1325,9 @@ static void auth_input(struct zt_server *, uint32_t, const char *);
 static void auth_submit(struct zt_server *);
 static void auth_finish(struct zt_server *);
 static void draw_dialog(struct zt_server *);
+static void note_add(struct zt_server *, const char *, const char *, const char *);
+static void dialog_show(struct zt_server *, const char *, const char *, const char *,
+		const char *, const char *, const char *);
 static void ftrace_mark(struct zt_server *server, const char *what, double ms);
 static double ftrace_clock(void);
 static void run_detached(const char *, const char *, const char *, const char *);
@@ -4247,7 +4254,7 @@ static const struct { const char *id, *icon, *label; } QUICK[Q_COUNT] = {
 	{ "wifi", "wifi", "WI-FI" }, { "data", "", "MOBILE DATA" },
 	{ "bluetooth", "bluetooth", "BLUETOOTH" }, { "airplane", "airplane", "AIRPLANE MODE" },
 	{ "rotation", "rotation", "ROTATION LOCK" }, { "flashlight", "flashlight", "FLASHLIGHT" },
-	{ "location", "location", "LOCATION" }, { "brightness", "brightness", "BRIGHTNESS" },
+	{ "location", "location", "WI-FI LOC" }, { "brightness", "brightness", "BRIGHTNESS" },
 	{ "settings", "gear", "ALL SETTINGS" }, { "vibrate", "", "VIBRATION" }, { "none", "", "" },
 };
 static const int QUICK_DEFAULT[8] = {
@@ -5946,7 +5953,24 @@ static void draw_tile(struct zt_server *server, int i) {
  * text at the row's end) and on the dock, through the launcher's host.
  */
 static void command_key(const char *command, char *out, size_t size) {
-	char word[256], pkg[160];
+	/* SDK desktop entries may opt out of the warm runtime with env.
+     * Strip only simple NAME=value arguments, never evaluate shell text. */
+    const char *env = command + strspn(command, " \t");
+    if (!strncmp(env, "/usr/bin/env", 12)) env += 9;
+    if (!strncmp(env, "env", 3) && (env[3] == ' ' || env[3] == '\t')) {
+        const char *arg = env + 3;
+        for (;;) {
+            arg += strspn(arg, " \t");
+            size_t len = strcspn(arg, " \t");
+            if (!len) break;
+            if (!memchr(arg, '=', len)) {
+                if (*arg != '-') command = arg;
+                break;
+            }
+            arg += len;
+        }
+    }
+    char word[256], pkg[160];
 	snprintf(word, sizeof(word), "%s", command);
 	word[strcspn(word, " \t")] = 0;
 	const char *base = strrchr(word, '/');
@@ -6029,6 +6053,9 @@ static void draw_tile_back(struct zt_server *server, int i) {
 	cairo_set_source_rgb(cr, 1, 1, 1);
 	if (t->live_value[0]) {
 		double size = BACK_VALUE_SIZE(t);
+		if (t->live_session[0]) {
+			while (size > 13 && text_width(t->live_value, FONT_LIGHT, size) > t->back_w) size--;
+		}
 		draw_text(cr, t->live_value, FONT_LIGHT, size, t->back_x, 2, t->back_w, 0, false);
 		t->back_y = 2 + size * 1.25;
 	}
@@ -6124,7 +6151,15 @@ static void tile_signal_clear(struct zt_server *server, int i) {
 		return;
 	}
 	t->live = false;
-	t->live_mtime = 0;
+    if (t->live_session[0]) {
+        anim_stop(server, &t->flip);
+        t->flip = 0;
+        t->live_session[0] = 0;
+        t->front_stale = t->back_stale = false;
+        memset(t->live_lines, 0, sizeof t->live_lines);
+        t->live_title[0] = 0;
+    }
+    t->live_mtime = 0;
 	t->live_count = 0;
 	t->live_badge[0] = t->live_image[0] = t->live_value[0] = 0;
 	t->live_progress = -1;
@@ -6138,8 +6173,10 @@ static void tile_signal_clear(struct zt_server *server, int i) {
 
 /* One field of a signal onto a tile. n_lines counts the lines so far. */
 static void tile_signal_field(struct tile *t, int *n_lines, const char *key, const char *value) {
-	if (!strcmp(key, "title")) {
-		snprintf(t->live_title, sizeof(t->live_title), "%s", value);
+	if (!strcmp(key, "session")) {
+        snprintf(t->live_session, sizeof t->live_session, "%s", strlen(value) == 32 ? value : "!");
+    } else if (!strcmp(key, "title")) {
+        snprintf(t->live_title, sizeof(t->live_title), "%s", value);
 	} else if (!strcmp(key, "line") && *n_lines < 3) {
 		snprintf(t->live_lines[(*n_lines)++], sizeof(t->live_lines[0]), "%s", value);
 	} else if (!strcmp(key, "count")) {
@@ -6159,6 +6196,7 @@ static void tile_signal_field(struct tile *t, int *n_lines, const char *key, con
 }
 
 static void tile_signal_begin(struct tile *t) {
+    t->live_session[0] = 0;
 	t->live_title[0] = 0;
 	memset(t->live_lines, 0, sizeof(t->live_lines));
 	t->live_count = 0;
@@ -6166,11 +6204,27 @@ static void tile_signal_begin(struct tile *t) {
 	t->live_progress = -1;
 }
 
+static bool tile_session_valid(const struct tile *t) {
+    char key[128];
+    tile_key(t, key, sizeof key);
+    return !strcmp(key, "com.zerone.maps") &&
+        nav_owner(getenv("XDG_RUNTIME_DIR"), getuid(), t->live_session) > 0;
+}
+
 /* The signal has been set on tile i: show it. */
 static void tile_signal_commit(struct zt_server *server, int i) {
 	struct tile *t = &server->tiles[i];
-	if (!t->live) {
-		t->next_flip_ms = now_ms() + 2000 + (uint32_t)(rand() % 4000);
+	if (t->live_session[0]) {
+        if (!tile_session_valid(t)) {
+            t->live = true;
+            tile_signal_clear(server, i);
+            return;
+        }
+        anim_stop(server, &t->flip);
+        t->flip = t->size == TILE_SMALL ? 0 : 180;
+    }
+    if (!t->live) {
+        t->next_flip_ms = now_ms() + 2000 + (uint32_t)(rand() % 4000);
 	}
 	t->live = true;
 	tile_faces(server, i);
@@ -6515,6 +6569,7 @@ static const char *signal_short(struct zt_server *server, const char *command, c
 
 /* a live tile turns to its back (or its front) */
 static void tile_flip_to(struct zt_server *server, struct tile *t, bool to_back) {
+    if (t->live_session[0]) return;
 	uint32_t now = now_ms();
 	if (to_back) {
 		t->sweep_since = now;	/* its long lines start again from their beginnings */
@@ -6541,6 +6596,13 @@ static void tile_flip_to(struct zt_server *server, struct tile *t, bool to_back)
 #define LIVE_FLIP_GAP_MS	12000
 static bool shell_in_motion(struct zt_server *server);
 static void live_tick(struct zt_server *server) {
+    for (int i = 0; i < server->n_tiles; i++) {
+        struct tile *t = &server->tiles[i];
+        if (t->live && t->live_session[0] && !tile_session_valid(t)) {
+            tile_signal_clear(server, i);
+            damage(server);
+        }
+    }
 	static int ticks;
 	if (server->live_fd < 0 && ++ticks % 3 == 0) {
 		live_read(server);
@@ -6583,7 +6645,7 @@ static void live_tick(struct zt_server *server) {
 	}
 	for (int i = 0; i < server->n_tiles; i++) {
 		struct tile *t = &server->tiles[i];
-		if (!t->live || !t->back_layer.tex || now < t->next_flip_ms) {
+		if (!t->live || t->live_session[0] || !t->back_layer.tex || now < t->next_flip_ms) {
 			continue;
 		}
 		bool to_back = t->flip < 90.0f;
@@ -9288,15 +9350,14 @@ static void shade_tile_draw(struct zt_server *server, cairo_t *cr, int i, double
 		cairo_fill(cr);
 		return;
 	}
-	/* Location has nothing behind it on this phone yet (no service), nor
-	 * Bluetooth or the flashlight while their drivers are not there: shown,
-	 * faint, and not pretending to switch */
-	bool missing = q == Q_LOCATION ||
+	/* Dim actions without a service or driver on this device. */
+	bool missing = (q == Q_LOCATION && !wifi_location_available()) ||
 		(q == Q_FLASHLIGHT && access(TORCH_PATH, W_OK) != 0) ||
 		(q == Q_BLUETOOTH && access("/sys/class/bluetooth/hci0", F_OK) != 0);
 	bool on = q == Q_WIFI ? server->shade_wifi : q == Q_AIRPLANE ? server->shade_airplane :
 		q == Q_DATA ? server->cell_data_on : q == Q_VIBRATE ? server->haptics_enabled :
 		q == Q_FLASHLIGHT ? server->shade_torch : q == Q_BLUETOOTH ? server->shade_bt :
+		q == Q_LOCATION ? server->shade_location :
 		q == Q_ROTATION ? server->rotation_lock : q == Q_BRIGHTNESS;
 	bool desk_q = server->desk_avail && q == Q_FLASHLIGHT;	/* the flashlight's place: Desktop Mode */
 	if (desk_q) {
@@ -9502,12 +9563,13 @@ static void notes_build(struct zt_server *server) {
 /* What a quick action's tile is drawn from (shade_tile_draw) */
 static uint64_t shade_tile_sig(struct zt_server *server, int i, double w, double h) {
 	int q = server->quick[i];
-	bool missing = q == Q_LOCATION ||
+	bool missing = (q == Q_LOCATION && !wifi_location_available()) ||
 		(q == Q_FLASHLIGHT && access(TORCH_PATH, W_OK) != 0) ||
 		(q == Q_BLUETOOTH && access("/sys/class/bluetooth/hci0", F_OK) != 0);
 	bool on = q == Q_WIFI ? server->shade_wifi : q == Q_AIRPLANE ? server->shade_airplane :
 		q == Q_DATA ? server->cell_data_on : q == Q_VIBRATE ? server->haptics_enabled :
 		q == Q_FLASHLIGHT ? server->shade_torch : q == Q_BLUETOOTH ? server->shade_bt :
+		q == Q_LOCATION ? server->shade_location :
 		q == Q_ROTATION ? server->rotation_lock : q == Q_BRIGHTNESS;
 	uint64_t s = (uint64_t)q;
 	if (q == Q_FLASHLIGHT && server->desk_avail) {
@@ -12862,6 +12924,15 @@ static void note_invoke(uint32_t nid) {
 	run_detached("ztnotifyd", "--invoke", id, NULL);
 }
 
+static void wifi_location_switch(struct zt_server *server, bool enable) {
+	if (server->locked || !wifi_location_available()) return;
+	if (!wifi_location_set(enable))
+		note_add(server, "Location", "Wi-Fi location", "Could not save the change.");
+	server->shade_location = wifi_location_enabled();
+	draw_shade(server);
+	damage(server);
+}
+
 static void shade_activate(struct zt_server *server, int index) {
 	if (index >= 8) {
 		hap(server, HAP_TICK, HG_SYSTEM);
@@ -12933,8 +13004,19 @@ static void shade_activate(struct zt_server *server, int index) {
 		damage(server);
 		break;
 	case 100 + Q_LOCATION:
+		if (server->locked || !wifi_location_available()) break;
+		if (wifi_location_enabled()) {
+			wifi_location_switch(server, false);
+		} else {
+			shade_set_open(server, false);
+			dialog_show(server, "Wi-Fi location",
+				"Apps on this account can request an approximate position. beaconDB sees your IP, "
+				"nearby Wi-Fi IDs, frequencies and scan ages. GPS and Wi-Fi names stay on this phone.",
+				"allow", "wifi_location_allow", "cancel", "dismiss");
+		}
+		break;
 	case 100 + Q_NONE:
-		break;	/* nothing behind them yet: see shade_tile_draw */
+		break;
 	case 100 + Q_AIRPLANE: /* the modem's radio (ztoscorenetworkingd) and Wi-Fi */
 		hap(server, HAP_CLICK, HG_SYSTEM);
 		server->shade_airplane = !server->shade_airplane;
@@ -14434,12 +14516,16 @@ static void menu_draw(struct zt_server *server) {
 	cairo_set_source_rgb(cr, 1 - ink, 1 - ink, 1 - ink);
 	draw_text(cr, server->menu_unpin ? "unpin from start" : "pin to start", FONT_SEMILIGHT, 24,
 		list_margin(server) + 6, 14, 0, 0, false);
-	if (server->menu_rows > 1) {
+	if (server->menu_remove_kind != APP_REMOVE_NONE) {
 		if (server->menu_confirm) {
 			set_rgb(cr, server->accent);
 		}
 		draw_text(cr, server->menu_confirm ? "tap again to uninstall" : "uninstall", FONT_SEMILIGHT, 24,
 			list_margin(server) + 6, MENU_H + 14, 0, 0, false);
+	}
+	if (server->menu_navigation) {
+		draw_text(cr, "pause guidance", FONT_SEMILIGHT, 24,
+			list_margin(server) + 6, h - MENU_H + 14, 0, 0, false);
 	}
 	zt_buffer_show(server, &server->menu_layer, buffer, cr, area_w(server), h);
 }
@@ -14450,6 +14536,11 @@ static void menu_show(struct zt_server *server, int index) {
 	server->menu_remove_target[0] = 0;
 	server->menu_remove_kind = item_uninstall_target(&server->items[index], server->menu_remove_target);
 	server->menu_rows = server->menu_remove_kind != APP_REMOVE_NONE ? 2 : 1;
+	char key[128];
+	command_key(server->items[index].command, key, sizeof key);
+	server->menu_navigation = !strcmp(key, "com.zerone.maps") &&
+		nav_owner(getenv("XDG_RUNTIME_DIR"), getuid(), NULL);
+	if (server->menu_navigation) server->menu_rows++;
 	server->menu_confirm = false;
 	menu_draw(server);
 	server->menu_open = true;
@@ -15401,7 +15492,9 @@ static void dialog_handle_action(struct zt_server *server, const char *act) {
         auth_finish(server); return;
     }
 	wlr_log(WLR_INFO, "dialog: executing action '%s'", act);
-	if (strcmp(act, "reboot_recovery") == 0) {
+	if (strcmp(act, "wifi_location_allow") == 0) {
+		wifi_location_switch(server, true);
+	} else if (strcmp(act, "reboot_recovery") == 0) {
 		pipe_tell("/run/ztoscoru.ctl", "reboot_recovery\n");
 		run_detached("reboot", "recovery", NULL, NULL);
 		run_detached("systemctl", "reboot", NULL, NULL);
@@ -15903,6 +15996,7 @@ static void retro_media(void *data, int cmd) {
 static bool retro_radio(void *data, const char *id) {
 	struct zt_server *server = data;
 	server->shade_wifi = wifi_up();
+	server->shade_location = wifi_location_enabled();
 	server->shade_bt = server->bt_on;
 	if (!strcmp(id, "wifi")) {
 		shade_activate(server, 100 + Q_WIFI);
@@ -17086,6 +17180,7 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 		}
 		p->down_ms = now_ms();
 		server->shade_wifi = wifi_up();
+		server->shade_location = wifi_location_enabled();
 		modem_read(server);
 		server->shade_airplane = server->cell_airplane;
 		/* the panel again only if what it shows has changed since it was
@@ -18045,7 +18140,13 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 		}
 		if (!cancelled && !p->moved && server->menu_open) {
 			float top = menu_top(server);
-			if (p->y >= top + MENU_H && p->y < top + menu_h(server)) {
+			if (server->menu_navigation && p->y >= top + menu_h(server) - MENU_H &&
+					p->y < top + menu_h(server)) {
+				char path[384];
+				runtime_file(path, sizeof path, "ztos-navigation");
+				unlink(path); /* renewal only writes to an already open lease */
+				live_tick(server);
+			} else if (p->y >= top + MENU_H && p->y < top + menu_h(server)) {
 				/* uninstall: asked once, done on the second tap */
 				hap(server, HAP_TAP, HG_TILES);
 				if (!server->menu_confirm) {
@@ -19600,8 +19701,16 @@ static void ctl_command(struct zt_server *server, char *line) {
 			damage(server);
 		}
 	} else if (strncmp(line, "state", 5) == 0) {
-		int mapped = 0;
-		struct zt_toplevel *tl;
+		for (int i=0; i<server->n_tiles; ++i) {
+            char key[128];
+            struct tile *tile=&server->tiles[i];
+            tile_key(tile,key,sizeof key);
+            if (!strcmp(key,"com.zerone.maps"))
+                wlr_log(WLR_INFO,"navigation: tile=%d live=%d held=%d back=%d screen=%d locked=%d",
+                    i, tile->live, !!tile->live_session[0], tile->flip>90, server->screen_on, server->locked);
+        }
+        int mapped = 0;
+        struct zt_toplevel *tl;
 		wl_list_for_each(tl, &server->toplevels, link) {
 			mapped += tl->mapped;
 		}
@@ -23651,6 +23760,15 @@ static void render_frame(struct zt_server *server) {
 			mat_rotate_y(m, t->tilt_y);
 			/* a live tile turning over: the face that is toward us */
 			struct zt_layer *face = &t->layer;
+			if (t->live_session[0]) {
+				/* Do not expose a previous maneuver on the first frame back. */
+				t->flip = t->size == TILE_SMALL ? 0 : 180;
+				if (t->back_stale && t->flip > 90) draw_tile_back(server, i);
+				if (t->front_stale && !t->flip) {
+					draw_tile(server, i);
+					t->front_stale = false;
+				}
+			}
 			if (t->flip > 0.01f) {
 				float a = t->flip;
 				if (a > 90.0f && t->back_layer.tex) {
@@ -24797,6 +24915,8 @@ static int reload(int signal_number, void *data) {
 				t->live_count = o->live_count;
 				t->live_progress = o->live_progress;
 				t->live_mtime = o->live_mtime;
+                memcpy(t->live_session, o->live_session, sizeof t->live_session);
+                if (t->live_session[0]) t->flip = t->size == TILE_SMALL ? 0 : 180;
 				t->sig_builtin = o->sig_builtin;
 				t->next_flip_ms = now_ms() + 2000 + (uint32_t)(rand() % 4000);
 				break;
@@ -24952,6 +25072,7 @@ static int render_to_files(struct zt_server *server, const char *dir) {
 	draw_sensorhub_fail(server);
 	g_dump_name = "shade";
 	server->shade_wifi = wifi_up();
+	server->shade_location = wifi_location_enabled();
 	draw_shade(server);
     g_dump_name = "authentication";
     server->auth_active = true;
@@ -25055,6 +25176,7 @@ int main(int argc, char *argv[]) {
 	server.desk_div_theme = -1;
 	frame_set(&server);
 	server.shade_wifi = wifi_up();
+	server.shade_location = wifi_location_enabled();
 	server.shade_pressed = -1;
 	server.uevent_fd = -1;
 	for (int i = 0; i < 8; i++) {

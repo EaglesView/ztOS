@@ -36,6 +36,7 @@
  */
 #define _GNU_SOURCE
 #include "tickle.h"
+#include "../navigation.h"
 #include "../background-apps.h"
 #include <sys/inotify.h>
 #include <sys/file.h>
@@ -72,6 +73,7 @@ static struct app {
 	long left_front;	/* when it stopped being in front; 0 while in front */
 	long audio_until;	/* exempt until then: playing, or just stopped */
 	bool audio;		/* a stream is playing right now */
+	bool navigating;
 	bool downloading;	/* Superscan has an active WebKit download */
 	bool frozen;
 } apps[MAX_APPS];
@@ -526,7 +528,7 @@ static void audio_lost(void) {
 /* --- the pulse ------------------------------------------------------------- */
 
 static bool exempt(const struct app *a, long now) {
-	return !a->cg[0] || (screen_on && a->pid == front) || a->audio || a->downloading || now < a->audio_until;
+	return !a->cg[0] || (screen_on && a->pid == front) || a->audio || a->downloading || a->navigating || now < a->audio_until;
 }
 
 static void downloads_scan(long now) {
@@ -553,7 +555,9 @@ static int counts(long now) {
 			audio += apps[i].audio || now < apps[i].audio_until;
 		}
 	}
-	return watched << 16 | paused << 8 | audio;
+	int navigating=0;
+    for(int i=0;i<n_apps;++i) navigating |= apps[i].navigating;
+    return navigating << 24 | watched << 16 | paused << 8 | audio;
 }
 
 static bool pulse(long now);
@@ -580,7 +584,7 @@ static bool background_run(long now) {
     for (int i = 0; i < n_apps; i++) {
         struct app *a = &apps[i];
         bool selected = bg_contains(a->id);
-        background_pin(a, selected && !screen_on && !a->audio && !a->downloading && now >= a->audio_until);
+        background_pin(a, selected && !a->navigating && !screen_on && !a->audio && !a->downloading && now >= a->audio_until);
         if (selected && !a->cg[0]) adopt(a);
         if (selected && !exempt(a, now)) any = true;
     }
@@ -671,9 +675,22 @@ bool tickle_audio_playing(void) {
 }
 
 
+static bool maps_app(const struct app *a) {
+    return !strcmp(a->id,"ztos.com.zerone.maps") || !strcmp(a->id,"com.zerone.maps");
+}
+
+static void navigation_scan(void) {
+    for (int i=0; i<n_apps; ++i) {
+        struct app *a=&apps[i];
+        a->navigating = maps_app(a) && a->pid>1 &&
+            nav_owner(background_runtime, ztos_user_uid(), NULL)==a->pid;
+    }
+}
+
 bool tickle_run(void) {
 	static int reported = -1;
 	long now = now_ms();
+	navigation_scan();
 	bool bg_changed = background_run(now);
 	pulse(now);
 	int c = counts(now);
@@ -734,8 +751,10 @@ int tickle_timeout(void) {
 	for (int i = 0; i < n_apps; i++) {
 		long at = -1;
 		const struct app *a = &apps[i];
-		if (due(a, now)) {
-			at = pulse_next ? pulse_next : now;
+		if (a->navigating) {
+            at = now + 1000;
+        } else if (due(a, now)) {
+            at = pulse_next ? pulse_next : now;
 		} else if (!bg_contains(a->id) && mode != TICKLE_NONE && a->cg[0] && a->left_front && !exempt(a, now)) {
 			at = a->left_front + timing[mode].grace;	/* grace ends */
 		} else if (a->audio_until > now) {
@@ -854,6 +873,9 @@ void tickle_set_mode(enum tickle_mode m) {
 }
 
 void tickle_status(FILE *f) {
+    fprintf(f,"navigation=1\n");
+    for(int i=0;i<n_apps;++i) if (apps[i].navigating)
+        fprintf(f,"navigation_pid=%d\n",apps[i].pid);
 	long now = now_ms();
 	int paused = 0, audio = 0, watched = 0;
 	for (int i = 0; i < n_apps; i++) {

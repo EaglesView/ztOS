@@ -204,7 +204,7 @@ static const struct { const char *key, *title, *about; } HAPTIC_GROUPS[] = {
 static const char *const QUICK_IDS[] = { "wifi", "data", "bluetooth", "airplane", "rotation",
 	"flashlight", "location", "brightness", "settings", "vibrate", "none" };
 static const char *const QUICK_NAMES[] = { "Wi-Fi", "Mobile data", "Bluetooth", "Airplane mode",
-	"Rotation lock", "Flashlight", "Location", "Brightness", "All settings", "Vibration", "(empty)" };
+	"Rotation lock", "Flashlight", "Wi-Fi location", "Brightness", "All settings", "Vibration", "(empty)" };
 #define N_QUICK 11
 
 struct network {

@@ -170,7 +170,7 @@ def _live_path() -> str:
 
 
 def tile_update(title: str = "", lines=(), count: int = 0, *, value: str = "", image: str = "",
-                progress: Optional[int] = None, badge: str = "") -> None:
+                progress: Optional[int] = None, badge: str = "", session: str = "") -> None:
     """Make this app's Start tile live, as a Windows Phone Flip tile: now and
     then it turns over to a back with up to three `lines` at the top and
     `title` along the bottom; `count` (if not 0) sits on the front's corner.
@@ -179,12 +179,17 @@ def tile_update(title: str = "", lines=(), count: int = 0, *, value: str = "", i
     More for the back: `value` is one large figure above the lines, `image` a
     picture file (kept by the app), and `progress` (0..100) a thin bar along
     the bottom of both faces. Kept until tile_clear() or the session ends.
-    The format is the shell's tile signal (ztmetro/TILE-SIGNALS.md)."""
+    Maps can pass a navigation lease token as session to hold the back on
+    Start until the lease expires. See ztmetro/TILE-SIGNALS.md."""
     clean = lambda s: str(s).replace("\n", " ").strip()
     path = _live_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     body = f"title={clean(title)}\n" + "".join(f"line={clean(l)}\n" for l in list(lines)[:3])
     body += f"count={int(count)}\n"
+    if session:
+        if len(session) != 32 or any(c not in "0123456789abcdef" for c in session):
+            raise ValueError("Invalid navigation session")
+        body += f"session={session}\n"
     if value:
         body += f"value={clean(value)}\n"
     if image:
@@ -849,7 +854,10 @@ class _Pressable(QWidget):
         self._p_to = to
         self._p_start = _now()
         self._cache = None            # the drawn look changes with the press
-        self._ticker.start()
+        if at_once:
+            self._ticker.stop()
+        else:
+            self._ticker.start()
         self.update()
 
     def content_changed(self):
@@ -892,6 +900,8 @@ class _Pressable(QWidget):
 
     def cancel(self):
         """The finger went on to scroll: let go now, with no easing."""
+        if self._down is None and not self._gl_lean and not self._ticker.active():
+            return
         self._down = None
         self._hold.stop()
         self._press_set(0, at_once=True)
@@ -1714,6 +1724,9 @@ class Page(QWidget):
         self.body = QWidget(self.viewport)
         self.body.setObjectName("ztosBody")
         self.body.setAttribute(Qt.WA_StyledBackground, True)
+        # Coalesce layout changes and cancel queued work when the page dies.
+        self._fit_timer = QTimer(self, singleShot=True, interval=0)
+        self._fit_timer.timeout.connect(self._fit)
         self.body.installEventFilter(self)
         self.list = QVBoxLayout(self.body)
         self.list.setContentsMargins(MARGIN, 0, MARGIN, 24)
@@ -1761,7 +1774,7 @@ class Page(QWidget):
     # the list, and how it moves: the toolkit's numbers
     def eventFilter(self, obj, event):
         if obj is self.body and event.type() == QEvent.LayoutRequest:
-            QTimer.singleShot(0, self._fit)     # a change only if the list changed shape (see _fit)
+            self._fit_timer.start()
         return False
 
     def _changed(self, explicit: bool = False):
@@ -3323,6 +3336,10 @@ class Dialog(QWidget):
         box.addLayout(row)
         self.panel.setFixedWidth(self.width())
         self.panel.adjustSize()
+        # adjustSize can calculate wrapped text at the preferred width,
+        # clipping the first and last lines on narrow phone displays.
+        if box.hasHeightForWidth():
+            self.panel.resize(self.width(), max(self.panel.height(), box.heightForWidth(self.width())))
         self.panel.move(0, 0)
         self._anim = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=int(_dur(260)),
                                        easingCurve=QEasingCurve.OutCubic)

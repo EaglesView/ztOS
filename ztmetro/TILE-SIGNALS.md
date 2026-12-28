@@ -70,3 +70,30 @@ but not through a restart of the shell: the sender sends again.
 * **Android apps in Waydroid** (`android/waydroid/media/`): a small bridge app
   watches Android's media sessions and reports each change to a host service
   that turns it into a `signal` line keyed by the package.
+
+## Maps guidance on Start
+
+The shell resolves SDK launchers wrapped in `env NAME=value ...` to their
+executable name. Maps can pass a 32-character lowercase hexadecimal
+`session` to `ztos.tile_update`. With a matching lease, medium and wide
+tiles stay on the back and small tiles keep the badge. Other signals
+retain normal flip behavior.
+
+Both `ztmetro.version` under the login runtime directory and
+`/run/zrnperfd.status` advertise `navigation=1`. The Maps process holds an
+exclusive lock on a private regular file at `$XDG_RUNTIME_DIR/ztos-navigation`
+with one line of space-separated fields.
+
+    PID BOOTTIME_DEADLINE_MS SESSION
+
+The shell checks the login UID, permissions, token, process and boot-time
+deadline on load and each live tick. Deadlines more than ten seconds ahead
+are invalid. The power manager exempts only the matching Maps PID from
+background freezing and publishes `navigation_pid`. Renewal writes to the
+same open file. Long-press Maps in the app list and choose **pause guidance**
+to unlink it. Maps must stop GPS and discard the grant if the path disappears.
+
+This pilot assumes trusted applications sharing one user account. The token
+prevents reuse of an old projection across trips. ModemManager still controls
+hardware access. This mechanism provides no isolation between apps running
+as the same UID. Use `make check-navigation` to exercise the shell contract.
