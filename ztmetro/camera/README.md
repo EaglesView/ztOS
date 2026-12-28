@@ -34,8 +34,9 @@ shutter now uses the same glyph. The SVG remains an icon-theme fallback.
   camss): used when the front is chosen and that sensor is there. Its colours come in
   2x2 blocks, which libcamera's software ISP reads as a plain Bayer frame: grey, with a
   lattice of dots. Each block is made one pixel here, 2328x1724, and the GPU does the
-  rest. The viewfinder is a mirror, photos are not; a photo is six frames merged. Every
-  number in it was measured on the phone, see the top of the file. White balance, ISO,
+  rest. The viewfinder shows all a photo takes in and is a mirror, photos are not; a
+  photo is six frames merged, with what is too bright in them from three darker ones.
+  Every number in it was measured on the phone, see the top of the file. White balance, ISO,
   shutter speed and exposure dials work; focus is fixed.
 
 * If `/dev/zrn-cam` exists (`camera/driver`, loaded by hand, never at boot): the real

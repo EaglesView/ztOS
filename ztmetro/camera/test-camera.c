@@ -71,6 +71,47 @@ static void test_quad(void) {
 	free(sum);
 	free(weight);
 
+	/* a window: too bright in the frames, whole in the dark one, which has moved */
+	uint16_t *lit = malloc(n * 2), *dark = malloc(n * 2), *tmp = malloc(n * 2);
+	float *mean = malloc(n * sizeof(float));
+	assert(lit && dark && tmp && mean);
+	for (int pass = 0; pass < 2; pass++) {
+		for (int y = 0; y < Q_H; y++) {
+			for (int x = 0; x < Q_W; x++) {
+				size_t i = (size_t)y * Q_W + x;
+				/* light in block sums over black: blotches, and a window */
+				#define LIGHT(x, y) ((x) > 900 && (x) < 1500 && (y) > 500 && (y) < 1100 ? 12000. : \
+					900 + 500 * sin((x) / 37.) * cos((y) / 29.))
+				lit[i] = (uint16_t)fmin(4092, 4 * Q_BLACK + LIGHT(x, y));
+				mean[i] = lit[i];
+				dark[i] = (uint16_t)(4 * Q_BLACK + LIGHT(x - 6, y + 4) / (pass ? 1 : 8));
+				/* someone walks into the window in between */
+				if (!pass && x > 1300 && x < 1400 && y > 600 && y < 700) dark[i] = (uint16_t)(4 * Q_BLACK + 20);
+			}
+		}
+		bool ok = quad_bright(mean, lit, dark, tmp, 8);
+		assert(ok == !pass);	/* a dark frame that is not dark is not used */
+		size_t in = (size_t)800 * Q_W + 1200, out = (size_t)200 * Q_W + 300;
+		assert(mean[out] == lit[out]);
+		assert(pass ? mean[in] == lit[in] : fabs(mean[in] - 4 * Q_BLACK - 12000) < 20);
+		if (!pass) {
+			int gx, gy;
+			size_t moved = (size_t)650 * Q_W + 1351;	/* a green one */
+			assert(mean[moved] >= lit[moved] - 1);
+			assert(fabs(quad_peak(mean) - 12000 / 4. / 959) < 0.05);
+			assert(mean[(size_t)800 * Q_W + 902] > 11000 && mean[(size_t)800 * Q_W + 1498] > 11000);
+			for (size_t i = 0; i < n; i++) dark[i] = (uint16_t)fmin(2556, 4 * Q_BLACK + (dark[i] - 4 * Q_BLACK) * 8);
+			for (size_t i = 0; i < n; i++) lit[i] = lit[i] < 2556 ? lit[i] : 2556;
+			quad_align(lit, dark, &gx, &gy);
+			assert(gx == 6 && gy == -4);
+		}
+	}
+	free(lit);
+	free(dark);
+	free(tmp);
+	free(mean);
+	assert(quad_lift(0.172, 0.1) > 2.6 && quad_lift(0.24, 0.1) < 1.01 && quad_lift(0.6, 0.1) == 1);
+
 	/* exposure: bright, dim and dark, and the dials */
 	int lines;
 	double again, k;
