@@ -16998,6 +16998,12 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 		p->role = ROLE_NONE;
 		return;
 	}
+	if (server->volume_y > -10.0f && !(y < banner_h(server) && in_area)) {
+		/* a finger anywhere else puts the banner away now, not when its time
+		 * is up, and still does what it came to do there */
+		wl_event_source_timer_update(server->volume_timer, 0);
+		volume_hide(server);
+	}
 	if (server->toast_y > 0.5f && y < TOAST_H && in_area) {
 		/* a finger on a notification's banner puts it away, and opens it
 		 * if its sender can (behind the lock, it stays in the list) */
