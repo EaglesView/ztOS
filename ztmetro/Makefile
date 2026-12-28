@@ -158,7 +158,7 @@ browser/linux-dmabuf-v1-client-protocol.h:
 	wayland-scanner client-header $(DMABUF_XML) $@
 browser/linux-dmabuf-v1-protocol.c:
 	wayland-scanner private-code $(DMABUF_XML) $@
-browser/superscan: $(BROWSER) browser/webview.h browser/linux-dmabuf-v1-client-protocol.h browser/linux-dmabuf-v1-protocol.c $(CORE_DEPS)
+browser/superscan: $(BROWSER) browser/webview.h browser/handover.h browser/linux-dmabuf-v1-client-protocol.h browser/linux-dmabuf-v1-protocol.c $(CORE_DEPS)
 	$(APP_BUILD) -Ibrowser $(shell pkg-config --cflags $(BROWSER_PKGS)) -o $@ $(BROWSER) browser/linux-dmabuf-v1-protocol.c $(CORE) $(APP_LIBS) \
 		$(shell pkg-config --libs $(BROWSER_PKGS))
 
@@ -332,6 +332,11 @@ check-launch: xdg-shell-protocol.h
 	$(CC) -O0 -g $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) \
 		-o /tmp/ztmetro-launch-test tests/launch-state.c $(shell pkg-config --libs $(PKGS)) -lm
 	/tmp/ztmetro-launch-test
+
+.PHONY: check-handover
+check-handover:
+	$(CC) -O0 -g $(WARN) -D_GNU_SOURCE -o /tmp/ztmetro-handover-test tests/handover.c
+	/tmp/ztmetro-handover-test
 
 .PHONY: check-auth
 check-auth: xdg-shell-protocol.h

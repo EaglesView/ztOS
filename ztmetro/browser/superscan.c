@@ -9,6 +9,7 @@
  */
 #define _GNU_SOURCE
 #include <math.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -22,6 +23,7 @@
 
 #include "zrnmetrocore.h"
 #include "webview.h"
+#include "handover.h"
 
 enum page { P_WEB, P_TABS, P_DOWNLOADS, P_HISTORY, P_FAVOURITES };
 
@@ -1737,12 +1739,56 @@ static void pump(void) {
 
 static char home_url[1024] = "about:blank";
 static bool home_private;
+static int handover_fd = -1;
+
+/* An address from another `superscan URL`: a tab of its own, or the one in
+ * front if that is blank (or there is no room for more). */
+static void open_from_outside(const char *url) {
+	B.editing = B.select_all = B.menu_open = false;
+	suggest_reset();
+	zmc_keyboard(false);
+	struct tab *t = tab();
+	bool blank = !t->private && !t->loading && (!t->url[0] || !strcmp(t->url, "about:blank"));
+	if (blank || !tab_open(url, false)) {
+		webview_load(tab()->view, url);
+	}
+	if (zmc.page != P_WEB) {
+		go(P_WEB, -1);
+	}
+	zmc_redraw();
+}
+
+static void handover_ready(int fd, void *data) {
+	(void)data;
+	char url[HANDOVER_URL];
+	while (handover_next(fd, url)) {
+		open_from_outside(url);
+	}
+}
+
+/* the Superscan that is open, to the front */
+static void shell_raise(void) {
+	const char *runtime = getenv("XDG_RUNTIME_DIR");
+	char path[300];
+	snprintf(path, sizeof(path), "%s/ztmetro.ctl", runtime ? runtime : "/tmp");
+	int fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+	if (fd >= 0) {
+		static const char line[] = "focus superscan\n";
+		if (write(fd, line, sizeof(line) - 1) < 0) {}
+		close(fd);
+	}
+}
 
 /* the first page has arrived, so the surface exists: open the first tab now */
 static void arrived(int page) {
 	if (!B.started && page == P_WEB) {
 		B.started = true;
 		tab_open(home_url, home_private);
+		/* (a private window, or an app built on Superscan, takes no links) */
+		if (!home_private && !getenv("ZTB_APP_ID") && !getenv("ZTB_DATA_DIR")) {
+			handover_fd = handover_listen();
+			if (handover_fd >= 0) zmc_watch_fd(handover_fd, handover_ready, NULL);
+		}
 		pump();	/* from here on it schedules itself on GLib's own fds and timers */
 	}
 }
@@ -1801,6 +1847,10 @@ int main(int argc, char **argv) {
 	if (argc > 1 && !strcmp(argv[1], "--inprivate")) { home_private=true; address_arg=2; }
 	if (argc > address_arg && argv[address_arg][0]) {
 		snprintf(home_url, sizeof(home_url), "%s", argv[address_arg]);
+		if (!home_private && !getenv("ZTB_APP_ID") && !getenv("ZTB_DATA_DIR") && handover_send(home_url)) {
+			shell_raise();
+			return 0;
+		}
 	}
 	history_restore();
 	favourites_restore();
@@ -1814,5 +1864,6 @@ int main(int argc, char **argv) {
 	suggest_reset();
 	g_clear_object(&suggest_soup);
 	live_remove();
+	handover_end(handover_fd);
 	return ret;
 }

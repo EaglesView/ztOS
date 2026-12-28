@@ -1,8 +1,9 @@
 [Desktop Entry]
 Name=Superscan
 Comment=Browse the web
-Exec=superscan
+Exec=superscan %u
 Terminal=false
 Type=Application
 Icon=superscan
 Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/http;x-scheme-handler/https;

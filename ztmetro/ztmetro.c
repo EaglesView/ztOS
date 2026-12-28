@@ -11270,6 +11270,16 @@ static void launch_core(struct zt_server *server, const char *command) {
             return;
         }
     }
+	/* A window the shell did not start itself (Superscan, opened by a link)
+	 * has no launch command; ztOS's own are known by app_id, their name. */
+	wl_list_for_each(existing, &server->toplevels, link) {
+		const char *name = existing->xdg_toplevel->app_id;
+		if (existing->mapped && !existing->launch_command[0] && name && strcmp(name, command) == 0) {
+			server->launch_ms = now_ms();
+			show_toplevel(server, existing);
+			return;
+		}
+	}
 	/* An SDK app (~/.local/share/ztos/apps/ID) is forked from the warm
 	 * runtime, not from what we start: its window is not that pid's. It is
 	 * known by its app_id, "ztos.ID", instead. */
@@ -13309,6 +13319,13 @@ static void hyper_close(struct zt_server *server) {
 	damage(server);
 }
 
+/* An address in the browser chosen for the web (mimeapps.list), or Superscan
+ * if there is none, or no xdg-open: a tap never does nothing. (127: no
+ * xdg-open; 3: it found no browser. Anything else is the browser's own.) */
+static void open_web(const char *url) {
+	run_detached("sh", "-c", "xdg-open \"$0\"; case $? in 3|127) exec superscan \"$0\";; esac", url);
+}
+
 static void hyper_launch(struct zt_server *server, struct hyper_hit *h) {
 	hap(server, HAP_TAP, HG_APPS);
 	struct hyper_hit hit = *h;	/* the list goes with the close */
@@ -13325,7 +13342,9 @@ static void hyper_launch(struct zt_server *server, struct hyper_hit *h) {
 		launch(server, cmd);
 		break;
 	case HK_FILE:
-		run_detached("xdg-open", hit.arg, NULL, NULL);
+		/* (not xdg-open: a text file's app may be a terminal's, vim, which
+		 * it starts where nobody sees it. Files asks what to open it with) */
+		run_detached("ztfiles", hit.arg, NULL, NULL);
 		break;
 	case HK_WEB: {
 		char url[700] = "https://duckduckgo.com/?q=";
@@ -13340,7 +13359,7 @@ static void hyper_launch(struct zt_server *server, struct hyper_hit *h) {
 			}
 		}
 		url[n] = 0;
-		run_detached("xdg-open", url, NULL, NULL);
+		open_web(url);
 		break;
 	}
 	}

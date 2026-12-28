@@ -46,6 +46,8 @@ noto-fonts-emoji
 libpulse
 ttf-dejavu
 wl-clipboard
+# opens links and files in the app chosen for them (Hyperscan, apps)
+xdg-utils
 wpewebkit
 # the browser's audio and video (WebKit plays media through GStreamer)
 gst-plugins-base

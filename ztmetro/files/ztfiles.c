@@ -409,6 +409,12 @@ int main(int argc, char **argv) {
 	snprintf(location, sizeof(location), "%s", home);
 	if (argc > 1 && argv[1][0] == '/') {
 		const char *path = argv[1]; const char *slash = strrchr(path, '/');
+		struct stat st;
+		if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {	/* a folder: what is in it */
+			snprintf(location, sizeof(location), "%s", path);
+			scan_location();
+			return zmc_run(&app, 0);
+		}
 		if (slash && slash != path) { size_t n = (size_t)(slash-path); if (n < sizeof(location)) { memcpy(location,path,n); location[n]=0; } }
 		else if (slash == path) snprintf(location,sizeof(location),"/");
 		scan_location();

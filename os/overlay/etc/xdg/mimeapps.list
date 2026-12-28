@@ -1,0 +1,4 @@
+# ztOS's default apps. ~/.config/mimeapps.list, the user's own choice, comes first.
+[Default Applications]
+x-scheme-handler/http=superscan.desktop
+x-scheme-handler/https=superscan.desktop
