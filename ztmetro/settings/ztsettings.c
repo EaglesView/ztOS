@@ -375,6 +375,10 @@ static double picker(cairo_t *cr, double y, const char *caption, const char *con
 	return zmc_picker(cr, y, caption, options, count, selected, open_picker == action, action);
 }
 
+/* The volumes as the file last had them: the keys and the alert slider change
+ * them too while this is open. One not changed here is not written back. */
+static int ring_seen = -1, media_seen = -1;
+
 static void config_load(void) {
 	char path[512], line[256];
 	config_path(path, sizeof(path));
@@ -406,9 +410,9 @@ static void config_load(void) {
         } else if (strcmp(key, "key_sound") == 0) {
             app.key_sound = strcmp(val, "off") != 0 && strcmp(val, "0") != 0;
         } else if (strcmp(key, "ring_volume") == 0) {
-            app.ring_vol = atoi(val) < 0 ? 0 : atoi(val) > 100 ? 100 : atoi(val);
+            app.ring_vol = ring_seen = atoi(val) < 0 ? 0 : atoi(val) > 100 ? 100 : atoi(val);
         } else if (strcmp(key, "media_volume") == 0) {
-            app.media_vol = atoi(val) < 0 ? 0 : atoi(val) > 100 ? 100 : atoi(val);
+            app.media_vol = media_seen = atoi(val) < 0 ? 0 : atoi(val) > 100 ? 100 : atoi(val);
         } else if (strcmp(key, "columns") == 0) {
 			app.columns = atoi(val);
 		} else if (strcmp(key, "style") == 0) {
@@ -829,6 +833,11 @@ static void config_save(void) {
 			char *key = trim(copy);
 			for (int i = 0; i < N_KEYS; i++) {
 				if (strcmp(key, keys[i].key) == 0) {
+					int *mine = i == 15 ? &app.ring_vol : i == 16 ? &app.media_vol : NULL;
+					if (mine && *mine == (i == 15 ? ring_seen : media_seen)) {
+						*mine = atoi(eq + 1);	/* (as it is now) */
+						snprintf(keys[i].value, 32, "%d", *mine);
+					}
 					if (!keys[i].written) {
 						fprintf(out, "%s = %s\n", keys[i].key, keys[i].value);
 					}
@@ -844,6 +853,8 @@ static void config_save(void) {
 	}
 	fclose(out);
 	rename(tmp, path);
+	ring_seen = app.ring_vol;
+	media_seen = app.media_vol;
 
 	if (system("pkill -HUP -x ztmetro 2>/dev/null") != 0) {}
 }

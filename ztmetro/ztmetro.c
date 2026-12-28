@@ -33,6 +33,7 @@
 #include <ztos-ial.h>
 #endif
 #include "background-apps.h"
+#include "ringer-slider.h"
 #include "retro/dm-launcher.h"
 #include "retro/dm-chrome.h"
 #include "demoloop/stop-key.h"
@@ -219,6 +220,7 @@ static int nav_h = NAV_BAR_H;
 #define STATUS_IN_MS	150	/* a status icon growing from its middle */
 #define STATUS_OUT_MS	70	/* and going: a frame or two, as on the phone */
 #define VOLUME_MAX	30
+#define RING_USUAL	21
 #define CARD_SCALE	0.6f	/* a card against the app at full size */
 #define CARD_GAP	18
 #define SWITCH_MS	260
@@ -1231,6 +1233,11 @@ struct zt_server {
 	bool key_sound;
 	char key_prefix[32];
 	int ring_volume;
+	int ring_kept;			/* its level, while the alert slider is off "ring" */
+	int ring_pos;			/* that slider: enum ringer_pos */
+	bool ring_silent;		/* as the configuration has it, for the phone app */
+	int ring_slider_fd;
+	struct wl_event_source *ring_slider_source;
 	bool volume_is_media;
 	bool audio_active, audio_known;
 	int key_sound_fd;
@@ -1326,6 +1333,7 @@ static void pc_render(struct zt_server *server);
 static void call_end_begin(struct zt_server *server, bool close_after);
 static struct zt_toplevel *call_front(struct zt_server *server);
 static bool ringing_key(struct zt_server *server, uint32_t keycode);
+static void ringer_follow(struct zt_server *server, bool moved);
 
 /* In a window on another desktop (scripts/dev/run-nested.sh, any machine),
  * not on a phone's own screen: the machine's backlight, radios, volume and
@@ -4792,7 +4800,9 @@ static void load_config(struct zt_server *server) {
 	server->menu_speed = 75;
 	server->key_height = DEFAULT_KEY_HEIGHT;
 	server->key_sound = true;
-	server->ring_volume = 21;
+	server->ring_volume = RING_USUAL;
+	server->ring_kept = 0;
+	server->ring_silent = false;
 	server->screen_timeout = SCREEN_TIMEOUT_S;
 	if (server->shade_brightness <= 0) {
 		server->shade_brightness = 50;
@@ -4854,6 +4864,11 @@ static void load_config(struct zt_server *server) {
         } else if (strcmp(key, "ring_volume") == 0) {
             int n = atoi(value);
             server->ring_volume = (n < 0 ? 0 : n > 100 ? 100 : n) * VOLUME_MAX / 100;
+        } else if (strcmp(key, "ring_volume_kept") == 0) {
+            int n = atoi(value);
+            server->ring_kept = (n < 0 ? 0 : n > 100 ? 100 : n) * VOLUME_MAX / 100;
+        } else if (strcmp(key, "ring_silent") == 0) {
+            server->ring_silent = atoi(value) != 0;
         } else if (strcmp(key, "media_volume") == 0) {
             int n = atoi(value);
             server->volume = (n < 0 ? 0 : n > 100 ? 100 : n) * VOLUME_MAX / 100;
@@ -14839,7 +14854,8 @@ static void draw_volume(struct zt_server *server) {
 	cairo_set_source_rgb(cr, ink, ink, ink);
 	draw_text(cr, text, FONT_SEMILIGHT, 26, 16, 8, 0, 0, false);
 	cairo_set_source_rgb(cr, grey, grey, grey);
-	draw_text(cr, server->volume_is_media ? "media + apps" : (level ? "ringer + notifications" : "vibrate"), FONT_REGULAR, 12, 108, 20, 0, 0, false);
+	draw_text(cr, server->volume_is_media ? "media + apps" : (level ? "ringer + notifications" :
+		server->ring_pos == RINGER_SILENT ? "silent" : "vibrate"), FONT_REGULAR, 12, 108, 20, 0, 0, false);
 	cairo_set_source_rgb(cr, track, track, track);
 	cairo_rectangle(cr, 16, VOLUME_H - 9, area_w(server) - 32, 3);
 	cairo_fill(cr);
@@ -15027,7 +15043,9 @@ static void note_add_from(struct zt_server *server, const char *who, const char 
 	wl_event_source_timer_update(server->toast_timer, TOAST_MS);
 	shade_notes_changed(server);
 	lock_notes_changed(server);
-	hap(server, HAP_HEAVY, HG_SYSTEM);
+	if (server->ring_pos != RINGER_SILENT) {
+		hap(server, HAP_HEAVY, HG_SYSTEM);
+	}
 	damage(server);
 }
 
@@ -15321,6 +15339,8 @@ static void volume_step(struct zt_server *server, int by) {
     /* the stream is chosen on the first press; repeats keep it */
     if (!server->volume_repeat_by)
         server->volume_is_media = server->audio_known ? server->audio_active : server->media_playing;
+    if (!server->volume_is_media && (server->ring_pos == RINGER_SILENT || server->ring_pos == RINGER_VIBRATE))
+        by = 0;		/* the slider has the last word: the banner says where it is */
     int *level = server->volume_is_media ? &server->volume : &server->ring_volume;
     int previous = *level, to = previous + by;
     *level = to < 0 ? 0 : to > VOLUME_MAX ? VOLUME_MAX : to;
@@ -19522,6 +19542,9 @@ static void ctl_command(struct zt_server *server, char *line) {
 		server->tone_k = id;
 		server->tone_dirty = true;
 		damage(server);
+	} else if (sscanf(line, "ringer %d", &id) == 1 && id >= RINGER_SILENT && id <= RINGER_RING) {
+		server->ring_pos = id;		/* as if the alert slider were moved there */
+		ringer_follow(server, true);
 	} else if (sscanf(line, "volume %d", &id) == 1) {
 		volume_step(server, id);
 	} else if (strcmp(line, "back") == 0) {
@@ -24810,6 +24833,79 @@ static void server_new_surface(struct wl_listener *listener, void *data) {
 	wlr_fractional_scale_v1_notify_scale(surface, server->scale);
 }
 
+/* The alert slider is where server->ring_pos says: the ringer's level goes with
+ * it, and the phone app reads from the configuration whether a call may shake
+ * the phone. `moved`: just now, and it is shown, and felt or heard. */
+static void ringer_follow(struct zt_server *server, bool moved) {
+	if (server->ring_pos == RINGER_NO_SLIDER) {
+		return;
+	}
+	int level = server->ring_volume, kept = server->ring_kept;
+	bool silent = server->ring_pos == RINGER_SILENT;
+	ringer_apply(server->ring_pos, moved, RING_USUAL, &server->ring_volume, &server->ring_kept);
+	if (server->ring_kept != kept) {
+		config_keep("ring_volume_kept", (server->ring_kept * 100 + VOLUME_MAX - 1) / VOLUME_MAX);
+	}
+	if (server->ring_volume != level) {
+		config_keep("ring_volume", (server->ring_volume * 100 + VOLUME_MAX - 1) / VOLUME_MAX);
+	}
+	if (silent != server->ring_silent) {
+		server->ring_silent = silent;
+		config_keep("ring_silent", silent);
+	}
+	if (!moved) {
+		return;
+	}
+	wlr_log(WLR_INFO, "ringer: the slider is at %s", silent ? "silent" :
+		server->ring_pos == RINGER_VIBRATE ? "vibrate" : "ring");
+	if (server->ring_pos == RINGER_RING) {
+		wl_event_source_timer_update(server->volume_pip_timer, 250);	/* (and tells Android) */
+	} else {
+		if (server->ringing) {
+			ringing_key(server, KEY_POWER);	/* the call that rings now, too */
+		}
+		if (!silent) {
+			hap(server, HAP_HEAVY, HG_SYSTEM);
+		}
+		waydroid_ringer();
+	}
+	if (server->screen_on) {
+		server->volume_is_media = false;
+		draw_volume(server);
+		animate(server, &server->volume_y, 0.0f, 140, 0, false);
+		wl_event_source_timer_update(server->volume_timer, 2000);
+	}
+}
+
+static int ringer_slider_moved(int fd, uint32_t mask, void *data) {
+	struct zt_server *server = data;
+	int pos = server->ring_pos;
+	if (!ringer_slider_read(fd, &pos)) {
+		wlr_log(WLR_ERROR, "ringer: the slider's device is gone");
+		wl_event_source_remove(server->ring_slider_source);
+		server->ring_slider_source = NULL;
+		close(fd);
+		server->ring_slider_fd = -1;
+		return 0;
+	}
+	if (pos != server->ring_pos) {
+		server->ring_pos = pos;
+		ringer_follow(server, true);
+	}
+	return 0;
+}
+
+static void ringer_slider_init(struct zt_server *server) {
+	server->ring_slider_fd = ringer_slider_open();
+	if (server->ring_slider_fd < 0 || !ringer_slider_read(server->ring_slider_fd, &server->ring_pos)) {
+		return;
+	}
+	server->ring_slider_source = wl_event_loop_add_fd(server->loop, server->ring_slider_fd,
+		WL_EVENT_READABLE, ringer_slider_moved, server);
+	wlr_log(WLR_INFO, "ringer: an alert slider, at %d", server->ring_pos);
+	ringer_follow(server, false);
+}
+
 /* SIGHUP: the configuration changed (the settings app sends it). Scale stays
  * as it is: apps are already drawing at it. */
 static int reload(int signal_number, void *data) {
@@ -24827,6 +24923,7 @@ static int reload(int signal_number, void *data) {
 		return 0;
 	}
 	rot_tell_sensor(server);	/* `rotation` or `rotation_lock` may have changed */
+	ringer_follow(server, false);
 	if (ring_before > 0 && server->ring_volume == 0) hap(server, HAP_TAP, HG_SYSTEM);
 	if (ring_before != server->ring_volume) waydroid_ringer();
 	server->scale = scale;
@@ -25101,6 +25198,8 @@ int main(int argc, char *argv[]) {
 	signal(SIGCHLD, SIG_IGN);
 
 	struct zt_server server = {0};
+	server.ring_pos = RINGER_NO_SLIDER;	/* (0 is "silent") */
+	server.ring_slider_fd = -1;
 	server.main_ms = now_ms();
 	server.tree_fd = -1;
 	server.nav_pressed = -1;
@@ -25311,6 +25410,7 @@ int main(int argc, char *argv[]) {
 	server.volume_timer = wl_event_loop_add_timer(server.loop, volume_hide, &server);
 	server.volume_repeat_timer = wl_event_loop_add_timer(server.loop, volume_repeat, &server);
 	server.volume_pip_timer = wl_event_loop_add_timer(server.loop, volume_pip, &server);
+	ringer_slider_init(&server);
 	server.peek_timer = wl_event_loop_add_timer(server.loop, peek_timed_out, &server);
 	server.live_fd = -1;
 	live_watch_start(&server);

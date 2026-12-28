@@ -169,6 +169,19 @@ static int ring_volume(void) {
 	return volume;
 }
 
+/* The alert slider is at "silent" (the shell keeps this): no vibration either. */
+static bool ring_silent(void) {
+	char path[512], line[160];
+	int silent = 0;
+	snprintf(path, sizeof(path), "%s/.config/ztmetro/config", getenv("HOME") ?: "");
+	FILE *f = fopen(path, "r");
+	while (f && fgets(line, sizeof(line), f)) {
+		sscanf(line, "ring_silent = %d", &silent);
+	}
+	if (f) fclose(f);
+	return silent != 0;
+}
+
 static void sound_play(const char *file, bool loop) {
 	if (sample) return;
 	if (loop && !strcmp(loop_sound, file)) return;
@@ -236,7 +249,7 @@ static void ringtone(char *out, size_t size) {
 static bool ring_vibration(char *pattern, size_t size) {
 	int ring, silent;
 	vibe_config_load(&ring, &silent, pattern, size);
-	if (!strcmp(pattern, "off")) return false;
+	if (!strcmp(pattern, "off") || ring_silent()) return false;
 	return ring_volume() ? ring != 0 : silent != 0;
 }
 
