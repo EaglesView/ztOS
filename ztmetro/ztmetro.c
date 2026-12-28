@@ -33,6 +33,7 @@
 #include <ztos-ial.h>
 #endif
 #include "background-apps.h"
+#include "hyper-index.h"
 #include "retro/dm-launcher.h"
 #include "retro/dm-chrome.h"
 #include "demoloop/stop-key.h"
@@ -1117,6 +1118,7 @@ struct zt_server {
 	double hyper_scroll, hyper_scroll0, hyper_content_h;
 	char (*hyper_files)[256];	/* names under the home folders, read when it opens */
 	int n_hyper_files;
+	struct hx hyper_index;		/* the music, read when it opens */
 	uint32_t record_until;		/* "record MS": frames saved to /tmp/ztrec until then */
 	uint32_t ftrace_until;		/* "frametrace MS": frame times to /tmp/zt-frametrace.log */
 	FILE *ftrace;
@@ -12957,18 +12959,19 @@ static void search_key(struct zt_server *server, struct osk_key *key) {
  *
  * The search button opens it, over Start or an app: a box at the top with
  * the keyboard up, and what matches below it in groups, as Windows Phone's
- * search did: the best match, then apps, settings, files, and the web.
+ * search did: the best match, then apps, settings, artists, albums and songs
+ * (what a music app has said it has, hyper-index.h), files, and the web.
  * Tapping a row opens it; back closes. Files are the names under the home
  * folders (Documents, Downloads, Pictures, Music, Videos), read each time
  * it opens.
  */
-enum hyper_kind { HK_APP, HK_SETTING, HK_FILE, HK_WEB, HK_KINDS };
+enum hyper_kind { HK_APP, HK_SETTING, HK_ARTIST, HK_ALBUM, HK_SONG, HK_FILE, HK_WEB, HK_KINDS };
 struct hyper_hit {
 	int kind, score, item;		/* item: the app list's row, for an app */
 	char title[96], sub[160], icon[80], arg[256];
 	double y0, y1;			/* on the layer, for a tap */
 };
-#define HYPER_MAX	40
+#define HYPER_MAX	40		/* of a kind */
 #define HYPER_GROUP	4		/* rows a group shows */
 #define HYPER_BOX_Y	56
 #define HYPER_BOX_H	40
@@ -13044,16 +13047,18 @@ static void hyper_files_read(struct zt_server *server, const char *dir, int dept
 
 static void hyper_add(struct zt_server *server, int kind, int score, int item, const char *title,
 		const char *sub, const char *icon, const char *arg) {
-	if (server->n_hyper >= HYPER_MAX) {
-		/* full: a better one takes the place of the weakest of its kind */
-		int weakest = -1;
-		for (int i = 0; i < server->n_hyper; i++) {
-			struct hyper_hit *h = &server->hyper_hits[i];
-			if (h->kind == kind && h->score < score && (weakest < 0 || h->score < server->hyper_hits[weakest].score)) {
+	/* enough of its kind: a better one takes the place of the weakest */
+	int of_kind = 0, weakest = -1;
+	for (int i = 0; i < server->n_hyper; i++) {
+		if (server->hyper_hits[i].kind == kind) {
+			of_kind++;
+			if (weakest < 0 || server->hyper_hits[i].score < server->hyper_hits[weakest].score) {
 				weakest = i;
 			}
 		}
-		if (weakest < 0) {
+	}
+	if (of_kind >= HYPER_MAX) {
+		if (server->hyper_hits[weakest].score >= score) {
 			return;
 		}
 		server->hyper_hits[weakest] = server->hyper_hits[--server->n_hyper];
@@ -13118,14 +13123,28 @@ static void hyper_search(struct zt_server *server) {
 				"settings", "gear", HYPER_SETTINGS[i].page);
 		}
 	}
+	for (int i = 0; i < server->hyper_index.n; i++) {
+		static const struct { int kind, first; const char *icon; } as[] = {
+			[HX_ARTIST] = { HK_ARTIST, 15, "people" }, [HX_ALBUM] = { HK_ALBUM, 10, "music" },
+			[HX_SONG] = { HK_SONG, 5, "music" },
+		};
+		struct hx_row *row = &server->hyper_index.rows[i];
+		int sc = hx_score(row, q, hyper_score(row->title, q));
+		if (sc) {
+			char arg[16];
+			snprintf(arg, sizeof(arg), "%d", i);
+			hyper_add(server, as[row->kind].kind, sc + as[row->kind].first, -1, row->title, row->sub,
+				as[row->kind].icon, arg);
+		}
+	}
 	const char *home = getenv("HOME");
 	size_t home_len = home ? strlen(home) : 0;
 	for (int i = 0; i < server->n_hyper_files; i++) {
 		const char *path = server->hyper_files[i], *base = strrchr(path, '/');
 		base = base ? base + 1 : path;
 		int sc = hyper_score(base, q);
-		if (!sc) {
-			continue;
+		if (!sc || hx_has(&server->hyper_index, path)) {
+			continue;	/* (a song, listed as one) */
 		}
 		char where[160];
 		size_t dir_len = (size_t)(base - path) - 1;
@@ -13139,7 +13158,7 @@ static void hyper_search(struct zt_server *server) {
 			!strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jpeg") || !strcasecmp(dot, ".png") ||
 			!strcasecmp(dot, ".webp") ? "photo" :
 			!strcasecmp(dot, ".mp3") || !strcasecmp(dot, ".flac") || !strcasecmp(dot, ".ogg") ||
-			!strcasecmp(dot, ".m4a") || !strcasecmp(dot, ".wav") ? "music" : "pencil";
+			!strcasecmp(dot, ".m4a") || !strcasecmp(dot, ".wav") || !strcasecmp(dot, ".opus") ? "music" : "pencil";
 		hyper_add(server, HK_FILE, sc - 10, -1, base, where, icon, path);
 	}
 	char sub[160];
@@ -13207,7 +13226,7 @@ static void draw_hyper(struct zt_server *server) {
 		draw_text(cr, server->hyper_q, FONT_REGULAR, 17, 22, HYPER_BOX_Y + 9, w - 48, 0, false);
 	} else {
 		cairo_set_source_rgb(cr, 0.55, 0.55, 0.55);
-		draw_text(cr, "search apps, settings, files and the web", FONT_REGULAR, 15, 22,
+		draw_text(cr, "search apps, music, settings, files, web", FONT_REGULAR, 15, 22,
 			HYPER_BOX_Y + 11, w - 48, 0, false);
 	}
 	double caret = 22 + (server->hyper_q[0] ? text_width(server->hyper_q, FONT_REGULAR, 17) + 1 : 0);
@@ -13222,7 +13241,7 @@ static void draw_hyper(struct zt_server *server) {
 		cairo_set_source_rgb(cr, grey, grey, grey);
 		draw_text(cr, "Type to search everything on this phone.", FONT_REGULAR, 15, 12, y + 4, w - 24, 0, false);
 	}
-	static const char *names[HK_KINDS] = { "apps", "settings", "files", "web" };
+	static const char *names[HK_KINDS] = { "apps", "settings", "artists", "albums", "songs", "files", "web" };
 	/* the best match: the strongest of all, above the groups */
 	int best = -1;
 	for (int i = 0; i < server->n_hyper; i++) {
@@ -13281,7 +13300,7 @@ static void hyper_open(struct zt_server *server) {
 		return;
 	}
 	if (!server->hyper_hits) {
-		server->hyper_hits = calloc(HYPER_MAX, sizeof(*server->hyper_hits));
+		server->hyper_hits = calloc(HYPER_MAX * HK_KINDS, sizeof(*server->hyper_hits));
 		server->hyper_files = calloc(3000, sizeof(*server->hyper_files));
 		if (!server->hyper_hits || !server->hyper_files) {
 			return;
@@ -13304,7 +13323,12 @@ static void hyper_open(struct zt_server *server) {
 	animate(server, &server->hyper_t, 1.0f, 250, 0, false);
 	server->osk_terminal = false;
 	osk_show(server, true);
-	wlr_log(WLR_INFO, "hyperscan: open (%d files)", server->n_hyper_files);
+	if (home) {
+		char dir[256];
+		snprintf(dir, sizeof(dir), "%s/.local/share/ztos/search", home);
+		hx_read(&server->hyper_index, dir);
+	}
+	wlr_log(WLR_INFO, "hyperscan: open (%d files, %d of music)", server->n_hyper_files, server->hyper_index.n);
 }
 
 static void hyper_close(struct zt_server *server) {
@@ -13326,6 +13350,46 @@ static void open_web(const char *url) {
 	run_detached("sh", "-c", "xdg-open \"$0\"; case $? in 3|127) exec superscan \"$0\";; esac", url);
 }
 
+/* An artist or an album opens on its page in the app that has it; a song
+ * plays there and nothing opens. The app is told by starting it with what was
+ * tapped: if it is running, that one hands it over and goes. */
+static void hyper_music(struct zt_server *server, const struct hx_row *row) {
+	struct app_item *item = NULL;
+	for (int i = 0; i < server->n_items && !item; i++) {
+		const char *base = strrchr(server->items[i].desktop_path, '/');
+		size_t n = strlen(row->app);
+		if (!server->items[i].header && base && !strncmp(base + 1, row->app, n) && !strcmp(base + 1 + n, ".desktop")) {
+			item = &server->items[i];
+		}
+	}
+	if (!item) {
+		wlr_log(WLR_INFO, "hyperscan: '%s' is not installed", row->app);
+		return;
+	}
+	struct zt_toplevel *open = NULL, *t;
+	wl_list_for_each(t, &server->toplevels, link) {
+		const char *id = t->xdg_toplevel->app_id;
+		if (t->mapped && id && (!strcmp(id, row->app) || (!strncmp(id, "ztos.", 5) && !strcmp(id + 5, row->app)))) {
+			open = t;
+		}
+	}
+	char cmd[400];
+	bool song = row->kind == HX_SONG;
+	snprintf(cmd, sizeof(cmd), "exec %s %s %s", item->command, song ? "--play" : "--open", row->arg);
+	if (open) {
+		/* zrnperfd may have it paused, for seconds at a time: awake now */
+		char wake[40];
+		snprintf(wake, sizeof(wake), "wake %d\n", toplevel_pid(open));
+		perf_tell(wake);
+	}
+	if (song || open) {
+		run_detached("sh", "-c", cmd, NULL);
+	}
+	if (!song) {
+		launch(server, open ? item->command : cmd + 5);
+	}
+}
+
 static void hyper_launch(struct zt_server *server, struct hyper_hit *h) {
 	hap(server, HAP_TAP, HG_APPS);
 	struct hyper_hit hit = *h;	/* the list goes with the close */
@@ -13336,6 +13400,11 @@ static void hyper_launch(struct zt_server *server, struct hyper_hit *h) {
 		if (hit.item >= 0 && hit.item < server->n_items) {
 			launch_item(server, hit.item);
 		}
+		break;
+	case HK_ARTIST:
+	case HK_ALBUM:
+	case HK_SONG:
+		hyper_music(server, &server->hyper_index.rows[atoi(hit.arg)]);
 		break;
 	case HK_SETTING:
 		snprintf(cmd, sizeof(cmd), "ztsettings %s", hit.arg);

@@ -774,6 +774,17 @@ void tickle_focus(pid_t pid, const char *app_id) {
 	}
 }
 
+/* A song tapped in Hyperscan: the paused player has to hear of it, and to open
+ * its stream, which then keeps it awake by itself. */
+void tickle_wake(pid_t pid) {
+	for (int i = 0; i < n_apps; i++) {
+		if (apps[i].pid == pid) {
+			apps[i].audio_until = now_ms() + AUDIO_HOLD_MS;
+			freeze(&apps[i], false);
+		}
+	}
+}
+
 void tickle_screen(bool on) {
 	long now = now_ms();
 	screen_on = on;

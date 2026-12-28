@@ -45,7 +45,7 @@ ZTMETRO_VERSION := $(shell tr -d ' \n' < VERSION 2>/dev/null)
 ZTMETRO_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
 VERSION_FLAGS = -DZTMETRO_VERSION='"$(ZTMETRO_VERSION)"' -DZTMETRO_COMMIT='"$(ZTMETRO_COMMIT)"'
 
-ztmetro: ztmetro.c auth/prompt.c $(wildcard desk/*.c desk/*.h) xdg-shell-protocol.h VERSION $(RETRO_DEPS) $(DM_WRAP)
+ztmetro: ztmetro.c hyper-index.h auth/prompt.c $(wildcard desk/*.c desk/*.h) xdg-shell-protocol.h VERSION $(RETRO_DEPS) $(DM_WRAP)
 	$(CC) $(CFLAGS) $(WARN) -DWLR_USE_UNSTABLE -I. $(VERSION_FLAGS) $(shell pkg-config --cflags $(PKGS)) $(IAL_FLAGS) \
 		-o $@ ztmetro.c $(RETRO) $(DM_WRAP) $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(PKGS)) $(IAL_LIBS) -lm -lpthread
 
@@ -332,6 +332,11 @@ check-launch: xdg-shell-protocol.h
 	$(CC) -O0 -g $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) \
 		-o /tmp/ztmetro-launch-test tests/launch-state.c $(shell pkg-config --libs $(PKGS)) -lm
 	/tmp/ztmetro-launch-test
+
+.PHONY: check-hyper-index
+check-hyper-index:
+	$(CC) -O0 -g $(WARN) -o /tmp/ztmetro-hyper-index-test tests/hyper-index.c
+	/tmp/ztmetro-hyper-index-test
 
 .PHONY: check-handover
 check-handover:

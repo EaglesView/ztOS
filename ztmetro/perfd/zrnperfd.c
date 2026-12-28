@@ -1488,6 +1488,7 @@ static int command(char *line, bool persist) {
         return 1;
     }
 	if (strcmp(what, "background") == 0) { tickle_background_reload(); return 2; }
+	if (strcmp(what, "wake") == 0) { tickle_wake(atoi(value)); return 1; }
 	if (strcmp(what, "focus") == 0) {
 		pid_t pid = atoi(value);
 		if (front_pid > 0 && front_pid != pid && front_pid != shell_pid) {

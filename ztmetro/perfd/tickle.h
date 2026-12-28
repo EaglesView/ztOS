@@ -13,6 +13,7 @@ void tickle_init(void);
 void tickle_stop(void);				/* every app running again */
 void tickle_set_mode(enum tickle_mode mode);
 void tickle_focus(pid_t pid, const char *app_id);	/* pid 0: Start is in front */
+void tickle_wake(pid_t pid);			/* something is about to be asked of it */
 void tickle_screen(bool on);
 int tickle_pollfds(struct pollfd *fds, int max);	/* what to watch */
 void tickle_ready(const struct pollfd *fds, int n);	/* after poll() */

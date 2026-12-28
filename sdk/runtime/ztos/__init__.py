@@ -2870,6 +2870,12 @@ class App:
 
     def run(self, first: QWidget) -> int:
         """Show `first` and run until the app is closed. Returns the exit code."""
+        self.open(first)
+        return self.qt.exec()
+
+    def open(self, first: QWidget):
+        """The window, with `first` in it: for an app that was started without
+        one (`app.qt.exec()`, a song played from Hyperscan) and is wanted now."""
         self.stack.append(first)
         self._place(first)
         if not on_device():
@@ -2890,7 +2896,6 @@ class App:
                 self.window.grab().save(shot)
                 self.qt.quit()
             QTimer.singleShot(int(os.environ.get("ZTOS_SHOT_AFTER", "1500")), take)
-        return self.qt.exec()
 
     def _when_still(self, work: Callable):
         """Do `work` once nothing is animating (at once if nothing is)."""
