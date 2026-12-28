@@ -68,7 +68,8 @@ class Deck:
     def start(self, kill_others=False):
         if kill_others:
             try:
-                subprocess.run(["killall", "-q", "mpv"], check=False)
+                # (its own, left from a run that died: other apps play with mpv too)
+                subprocess.run(["pkill", "-f", "--", "--input-ipc-server=/tmp/ztos-music-mpv"], check=False)
                 time.sleep(0.05)
             except Exception:
                 pass
