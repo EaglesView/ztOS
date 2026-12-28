@@ -10881,6 +10881,12 @@ static bool background_app(struct zt_toplevel *toplevel) {
     return bg_contains(background_id(toplevel));
 }
 
+/* An app made with the SDK: its runtime goes back a page by itself. */
+static bool sdk_window(struct zt_toplevel *toplevel) {
+	const char *id = toplevel->xdg_toplevel->app_id;
+	return id && strncmp(id, "ztos.", 5) == 0;
+}
+
 /* Start swings away round the left edge (out) or back into place. */
 /* How long Start takes to leave: the rows on screen one after another, the
  * left tile after the right, the last tile's own time, then the tapped tile
@@ -14619,10 +14625,13 @@ static void nav_activate(struct zt_server *server, int index) {
 			if (id && !strncmp(id, "waydroid.", 9)) {
 				vkbd_send(server, KEY_ESC, false);
 			}
-		} else if (server->shown && background_app(server->shown)) {
+		} else if (server->shown && background_app(server->shown) && !sdk_window(server->shown)) {
                 server->shown->background_hidden = true;
                 show_toplevel(server, NULL);
             } else if (server->shown) {
+			/* (an SDK app allowed in the background too: only it knows
+			 * whether there is a page to go back to; from its first it
+			 * asks to be put away, "leave" on the control pipe) */
 			vkbd_send(server, KEY_ESC, false);
 		} else if (retro_on(server)) {
 			dm_launcher_back(server->dm, wall_ms());
@@ -19247,6 +19256,13 @@ static void ctl_command(struct zt_server *server, char *line) {
 				tile_flip_to(server, &server->tiles[i], server->tiles[i].flip < 90.0f);
 				break;
 			}
+		}
+	} else if (strncmp(line, "leave ", 6) == 0) {
+		/* back on the first page of an app that goes on in the background */
+		struct zt_toplevel *front = server->shown;
+		if (front && front->xdg_toplevel->app_id && strcmp(front->xdg_toplevel->app_id, line + 6) == 0) {
+			front->background_hidden = true;
+			show_toplevel(server, NULL);
 		}
 	} else if (strcmp(line, "home") == 0) {
 		if (server->shown) show_toplevel(server, NULL);

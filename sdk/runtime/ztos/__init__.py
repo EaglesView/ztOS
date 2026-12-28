@@ -2836,7 +2836,18 @@ class App:
         if page is not None and hasattr(page, "back") and page.back():
             return
         if not self.pop():
+            if self._in_background() and _ctl(f"leave ztos.{self.id}"):
+                return          # put away, as it is; it goes on behind Start
             self.close()
+
+    def _in_background(self) -> bool:
+        """Settings > background apps has this app on (the shell's own list)."""
+        try:
+            with open(os.path.expanduser("~/.config/ztos/background-apps"), encoding="utf-8") as f:
+                names = {line.strip().rsplit("/", 1)[-1].removesuffix(".desktop") for line in f}
+        except OSError:
+            return False
+        return self.id in names or f"ztos.{self.id}" in names
 
     def close(self):
         """The first page's rows turn away from the bottom up, and the app ends."""
