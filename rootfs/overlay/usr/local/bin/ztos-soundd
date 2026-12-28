@@ -459,6 +459,19 @@ def classify(sink, devices):
     return "speaker"
 
 
+def unplugged(before, now, kinds, devices):
+    """Did what only the user heard go away, leaving the speaker? Not when they
+    chose the speaker themselves (the headphones are still there), and not while a
+    headset that is still connected changes from music to a call."""
+    if before is None or before[1] not in ("headphones", "bluetooth"):
+        return False
+    if now is not None and now[1] != "speaker":
+        return False
+    if before[1] == "bluetooth":
+        return before[2] not in devices
+    return kinds.get(before[0], "speaker") == "speaker"
+
+
 class Daemon:
     def __init__(self):
         self.cfg = default_config()
@@ -470,6 +483,7 @@ class Daemon:
         self.target = None
         self.target_desc = ""
         self.outputs = []
+        self.heard = None          # the output in use and what it is: (name, kind, device)
         self.active = "speaker"
         self.applied = {}
         self.wet = 1.0 if self.cfg["enabled"] else 0.0
@@ -526,8 +540,10 @@ class Daemon:
         if d is None:
             return False
         routes = {}
+        devices = set()
         for o in d:
             if o.get("type", "").endswith(":Device"):
+                devices.add(o["id"])
                 for r in o.get("info", {}).get("params", {}).get("Route", []):
                     if r.get("direction") == "Output":
                         routes[o["id"]] = (r.get("name") or "") + " " + (r.get("description") or "")
@@ -558,6 +574,12 @@ class Daemon:
             target = None
         for o in self.outputs:
             o["current"] = o["name"] == target
+        kinds = {s["node.name"]: classify(s, routes) for s in sinks}
+        device = next((s.get("device.id") for s in sinks if s["node.name"] == target), None)
+        before, self.heard = self.heard, (target, kinds.get(target), device) if target else None
+        if unplugged(before, self.heard, kinds, devices):
+            log("%s went away" % before[0])
+            self.tell_unplugged()       # (first: a rebuild takes its time)
         prof = next((o["profile"] for o in self.outputs if o["name"] == target), "speaker")
         desc = next((o["desc"] for o in self.outputs if o["name"] == target), "")
         changed = target != self.target or prof != self.active
@@ -575,6 +597,14 @@ class Daemon:
             self.after_profile_change()
         self.write_state()
         return True
+
+    def tell_unplugged(self):
+        """ztnotifyd pauses what plays, if feature_audio_focus is on."""
+        try:
+            subprocess.Popen(["ztnotifyd", "--audio", "output-lost"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
 
     def after_profile_change(self):
         key = self.cfg["profiles"][self.active]["spatial"]

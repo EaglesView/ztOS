@@ -3430,6 +3430,7 @@ static void activate(int action, int arg) {
 	if (action >= ACT_FEATURE && action <= ACT_FEATURE_LAST) {
 		app.features[action - ACT_FEATURE] = !app.features[action - ACT_FEATURE];
 		config_save();
+		if (system("pkill -HUP -x ztnotifyd 2>/dev/null") != 0) {}	/* it reads them too */
 		return;
 	}
 	switch (action) {

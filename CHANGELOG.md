@@ -36,6 +36,9 @@ Phone details are for the Galaxy S9 (starlte) unless an entry says otherwise.
   switch in Settings > developer tests, kept as `feature_NAME = on` in the config.
 - What is playing on the Metro lock screen, with its cover and back, play or pause and
   on (`feature_lock_media`, off).
+- One sound at a time (`feature_audio_focus`, off): a player that starts pauses the
+  others; a call, from its first ring, pauses the music and lets it go on afterwards;
+  the music pauses when headphones or a Bluetooth headset go away.
 
 ### Changed
 - An image build writes `/etc/os-release` from `VERSION`, so the two can't drift apart.

@@ -20,6 +20,13 @@
  *     fetched once to $XDG_RUNTIME_DIR/ztos-art/). An Android app translated by
  *     ATL is a player named by its package.
  *
+ *     With "feature_audio_focus = on" (ztos-features.h) it also keeps them out
+ *     of each other's way: a player that starts pauses the others; a call, from
+ *     its first ring, pauses what plays and lets it go on afterwards; and when
+ *     headphones or a Bluetooth headset go away the music stops rather than
+ *     carry on from the speaker. The shell knows of the calls and ztos-soundd of
+ *     the outputs: they say so with "ztnotifyd --audio call|call-over|output-lost".
+ *
  *  3. A push client. ~/.config/ztmetro/push names an ntfy server and one or
  *     more topics ("server = https://ntfy.sh", "topic = a,b"); the daemon keeps
  *     one streaming connection open to it (curl) and shows what is published,
@@ -53,6 +60,8 @@
 #include <time.h>
 #include <unistd.h>
 #include <systemd/sd-bus.h>
+
+#include "../ztos-features.h"
 
 static const char *runtime_dir;
 static sd_bus *bus;
@@ -376,6 +385,164 @@ static void signal_player(const char *name, const char *status, const char *titl
 	}
 }
 
+/* Who may be heard (see the top). Players are told over the bus by their exact
+ * names, with no answer waited for: one that is frozen in the background takes
+ * its message when zrnperfd next lets it run. */
+#define MAX_HEARD 16
+struct heard {
+	char name[120];		/* after "org.mpris.MediaPlayer2." */
+	bool playing, seen;
+	bool resume;		/* paused for a call: goes on after it */
+};
+static struct heard heard[MAX_HEARD];
+static int n_heard;
+static bool heard_before;	/* the players have been looked at once */
+static bool features[N_FEATURES];
+static bool in_call;
+
+#ifndef PLAYER_TELL
+#define PLAYER_TELL player_tell
+static void player_tell(const char *name, const char *verb)
+{
+	char dest[160];
+	sd_bus_message *m = NULL;
+	snprintf(dest, sizeof(dest), "org.mpris.MediaPlayer2.%s", name);
+	int r = bus ? sd_bus_message_new_method_call(bus, &m, dest, "/org/mpris/MediaPlayer2",
+		"org.mpris.MediaPlayer2.Player", verb) : -ENOTCONN;
+	if (r >= 0)
+		r = sd_bus_message_set_expect_reply(m, 0);
+	if (r >= 0)
+		r = sd_bus_message_set_auto_start(m, 0);
+	if (r >= 0)
+		r = sd_bus_send(bus, m, NULL);
+	sd_bus_message_unref(m);
+	fprintf(stderr, "ztnotifyd: %s: %s%s%s\n", name, verb, r < 0 ? ": " : "", r < 0 ? strerror(-r) : "");
+}
+#endif
+
+static struct heard *heard_started;	/* in this look, the last to start */
+
+static void heard_begin(void)
+{
+	heard_started = NULL;
+	for (int i = 0; i < n_heard; i++)
+		heard[i].seen = false;
+}
+
+static void heard_player(const char *name, bool playing)
+{
+	struct heard *h = NULL;
+	for (int i = 0; i < n_heard && !h; i++)
+		if (!strcmp(heard[i].name, name))
+			h = &heard[i];
+	if (!h) {
+		if (n_heard == MAX_HEARD || strlen(name) >= sizeof(h->name))
+			return;
+		h = &heard[n_heard++];
+		memset(h, 0, sizeof(*h));
+		snprintf(h->name, sizeof(h->name), "%s", name);
+	}
+	if (playing && !h->playing && heard_before) {
+		heard_started = h;
+		h->resume = false;	/* started by hand: a call's end has no say in it */
+	}
+	h->playing = playing;
+	h->seen = true;
+}
+
+static void heard_end(void)
+{
+	if (heard_started && features[FEATURE_AUDIO_FOCUS])
+		for (int i = 0; i < n_heard; i++)
+			if (heard[i].seen && heard[i].playing && &heard[i] != heard_started)
+				PLAYER_TELL(heard[i].name, "Pause");
+	int kept = 0;
+	for (int i = 0; i < n_heard; i++)
+		if (heard[i].seen)
+			heard[kept++] = heard[i];
+	n_heard = kept;
+	heard_before = true;
+}
+
+static void audio_call(bool on)
+{
+	if (on == in_call)
+		return;
+	in_call = on;
+	for (int i = 0; i < n_heard; i++) {
+		if (on && heard[i].playing && features[FEATURE_AUDIO_FOCUS]) {
+			heard[i].resume = true;
+			PLAYER_TELL(heard[i].name, "Pause");
+		} else if (!on && heard[i].resume) {
+			heard[i].resume = false;
+			PLAYER_TELL(heard[i].name, "Play");
+		}
+	}
+}
+
+/* The headphones went: nothing goes on from the speaker, not after a call either. */
+static void audio_output_lost(void)
+{
+	if (!features[FEATURE_AUDIO_FOCUS])
+		return;
+	for (int i = 0; i < n_heard; i++) {
+		heard[i].resume = false;
+		if (heard[i].playing)
+			PLAYER_TELL(heard[i].name, "Pause");
+	}
+}
+
+static void features_config(void)
+{
+	char path[400], line[256];
+	const char *home = getenv("HOME");
+	memset(features, 0, sizeof(features));
+	snprintf(path, sizeof(path), "%s/.config/ztmetro/config", home ? home : "");
+	FILE *f = fopen(path, "r");
+	while (f && fgets(line, sizeof(line), f)) {
+		char key[64], value[16];
+		if (sscanf(line, " %63[^= \t] = %15s", key, value) == 2)
+			feature_set(features, key, value);
+	}
+	if (f)
+		fclose(f);
+}
+
+static void media_look(void);
+
+/* what was just started may not have been looked at yet */
+static void media_look_now(void)
+{
+	if (media_look_at) {
+		media_look_at = 0;
+		media_look();
+	}
+}
+
+static int m_audio_call(sd_bus_message *m, void *userdata, sd_bus_error *error)
+{
+	int on, r = sd_bus_message_read(m, "b", &on);
+	if (r < 0)
+		return r;
+	media_look_now();
+	audio_call(on);
+	return sd_bus_reply_method_return(m, "");
+}
+
+static int m_audio_output_lost(sd_bus_message *m, void *userdata, sd_bus_error *error)
+{
+	media_look_now();
+	audio_output_lost();
+	return sd_bus_reply_method_return(m, "");
+}
+
+static const sd_bus_vtable audio_vtable[] = {
+	SD_BUS_VTABLE_START(0),
+	SD_BUS_METHOD("Call", "b", "", m_audio_call, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_METHOD("OutputLost", "", "", m_audio_output_lost, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_VTABLE_END
+};
+
 /* playerctl knows every player's dialect; asked once per change, for all of them. */
 static void media_look(void)
 {
@@ -383,6 +550,7 @@ static void media_look(void)
 	int best = 0;
 	for (int i = 0; i < MAX_PLAYERS; i++)
 		told[i].seen = false;
+	heard_begin();
 	FILE *p = popen("playerctl -a metadata --format "
 		"'{{playerInstance}}\x1f{{status}}\x1f{{title}}\x1f{{artist}}\x1f{{album}}\x1f{{mpris:artUrl}}' 2>/dev/null", "r");
 	while (p && fgets(line, sizeof(line), p)) {
@@ -395,6 +563,7 @@ static void media_look(void)
 			*sep = 0;
 			f[k] = sep + 1;
 		}
+		heard_player(f[0], !strcmp(f[1], "Playing"));
 		if (strcmp(f[1], "Playing") && strcmp(f[1], "Paused"))
 			continue;	/* stopped: nothing to show */
 		signal_player(f[0], f[1], f[2], f[3], f[4], f[5]);
@@ -408,6 +577,7 @@ static void media_look(void)
 	}
 	if (p)
 		pclose(p);
+	heard_end();
 	for (int i = 0; i < MAX_PLAYERS; i++) {
 		if (told[i].key[0] && !told[i].seen) {
 			shell_tell("signal %s", told[i].key);	/* gone: its tile goes back to its front */
@@ -662,6 +832,24 @@ int main(int argc, char **argv)
 		sd_bus_flush_close_unref(caller);
 		return called < 0;
 	}
+	if (argc == 3 && !strcmp(argv[1], "--audio")) {
+		/* said by the shell (calls) and ztos-soundd (outputs) */
+		bool lost = !strcmp(argv[2], "output-lost"), call = !strcmp(argv[2], "call");
+		if (!lost && !call && strcmp(argv[2], "call-over")) {
+			fprintf(stderr, "usage: ztnotifyd --audio call|call-over|output-lost\n");
+			return 2;
+		}
+		sd_bus *caller = NULL;
+		int called = sd_bus_open_user(&caller);
+		if (called >= 0 && lost)
+			called = sd_bus_call_method(caller, "org.freedesktop.Notifications", "/org/ztos/Audio1",
+				"org.ztos.Audio1", "OutputLost", NULL, NULL, "");
+		else if (called >= 0)
+			called = sd_bus_call_method(caller, "org.freedesktop.Notifications", "/org/ztos/Audio1",
+				"org.ztos.Audio1", "Call", NULL, NULL, "b", (int)call);
+		sd_bus_flush_close_unref(caller);
+		return called < 0;
+	}
 	runtime_dir = getenv("XDG_RUNTIME_DIR");
 	if (!runtime_dir) {
 		fprintf(stderr, "ztnotifyd: no XDG_RUNTIME_DIR\n");
@@ -685,6 +873,8 @@ int main(int argc, char **argv)
 			r = sd_bus_add_object_vtable(bus, NULL, "/org/freedesktop/Notifications",
 				"org.ztos.Notifications1", ztos_vtable, NULL);
 		if (r >= 0)
+			r = sd_bus_add_object_vtable(bus, NULL, "/org/ztos/Audio1", "org.ztos.Audio1", audio_vtable, NULL);
+		if (r >= 0)
 			r = sd_bus_request_name(bus, "org.freedesktop.Notifications",
 				SD_BUS_NAME_REPLACE_EXISTING | SD_BUS_NAME_ALLOW_REPLACEMENT);
 		if (r < 0)
@@ -699,6 +889,7 @@ int main(int argc, char **argv)
 			"interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'", media_changed, NULL);
 		media_look_at = now_ms() + 1000;
 	}
+	features_config();
 	push_config();
 	push_open();
 
@@ -712,6 +903,7 @@ int main(int argc, char **argv)
 		}
 		if (reload) {
 			reload = 0;
+			features_config();
 			push_config();
 			push_wait = 5000;
 			push_open();

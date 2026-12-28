@@ -1076,6 +1076,8 @@ struct zt_server {
 	 * no Waydroid freeze; touches are dropped while blank and PROX_GUARD_MS
 	 * after (cheek taps). */
 	bool call_modem;
+	bool call_incoming;		/* it rings, not answered yet */
+	bool call_audio_told;		/* ztnotifyd holds the music for a call */
 	char call_apps[4][24];
 	int call_told;			/* what ztoscsf-sensord was told: 0 nothing yet, 1 on, 2 off */
 	bool prox_blank;
@@ -7722,6 +7724,7 @@ static void modem_read(struct zt_server *server) {
 			/* off-hook: not "incoming" (it is answered with a finger) */
 			server->call_modem = !strcmp(value, "active") || !strcmp(value, "dialing") ||
 				!strcmp(value, "ringing");
+			server->call_incoming = !strcmp(value, "incoming");
 		}
 	}
 	if (f) {
@@ -15700,6 +15703,14 @@ static bool call_active(struct zt_server *server) {
  * that restarted. */
 static void call_update(struct zt_server *server, bool again) {
 	bool on = call_active(server);
+	/* music waits while a phone rings or a call is up (ztnotifyd pauses it).
+	 * What was held is let go at the end even if the flag went off meanwhile. */
+	bool hold = (on || server->call_incoming) &&
+		(server->features[FEATURE_AUDIO_FOCUS] || server->call_audio_told);
+	if (hold != server->call_audio_told) {
+		server->call_audio_told = hold;
+		run_detached("ztnotifyd", "--audio", hold ? "call" : "call-over", NULL);
+	}
 	if (server->call_told != (on ? 1 : 2) || (on && again)) {
 		if (server->call_told != (on ? 1 : 2)) {
 			wlr_log(WLR_INFO, "call %s: proximity %s", on ? "up" : "over", on ? "on" : "off");

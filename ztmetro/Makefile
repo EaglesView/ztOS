@@ -127,7 +127,7 @@ modemd/ztoscorenetworkingd: modemd/ztoscorenetworkingd.c
 	$(CC) $(CFLAGS) $(WARN) -o $@ modemd/ztoscorenetworkingd.c
 
 # notifications from other programs, what is playing, and push
-notifyd/ztnotifyd: notifyd/ztnotifyd.c
+notifyd/ztnotifyd: notifyd/ztnotifyd.c ztos-features.h
 	$(CC) $(CFLAGS) $(WARN) $(shell pkg-config --cflags libsystemd) -o $@ notifyd/ztnotifyd.c \
 		$(shell pkg-config --libs libsystemd)
 
@@ -335,6 +335,16 @@ check-launch: xdg-shell-protocol.h
 	$(CC) -O0 -g $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) \
 		-o /tmp/ztmetro-launch-test tests/launch-state.c $(shell pkg-config --libs $(PKGS)) -lm
 	/tmp/ztmetro-launch-test
+
+.PHONY: check-audio-focus
+check-audio-focus: xdg-shell-protocol.h
+	$(CC) -O0 -g $(WARN) $(shell pkg-config --cflags libsystemd) -o /tmp/ztnotifyd-audio-focus-test \
+		notifyd/tests/audio-focus.c $(shell pkg-config --libs libsystemd)
+	/tmp/ztnotifyd-audio-focus-test
+	python3 notifyd/tests/soundd-unplugged.py
+	$(CC) -O0 -g $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) \
+		-o /tmp/ztmetro-call-audio-test tests/call-audio.c $(SHELL_TEST_LINK)
+	/tmp/ztmetro-call-audio-test
 
 .PHONY: check-lock-media
 check-lock-media: xdg-shell-protocol.h
