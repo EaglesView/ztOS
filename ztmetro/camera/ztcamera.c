@@ -62,7 +62,7 @@ static void gst_cam_close(void);
 #define N_CONTROLS	5
 #define ROLL_DIR	"ztCamera"	/* ~/Pictures/ztCamera, where captures go */
 
-enum source_kind { SRC_SCENE, SRC_REPLAY, SRC_V4L2, SRC_RAW, SRC_CAM };
+enum source_kind { SRC_SCENE, SRC_REPLAY, SRC_V4L2, SRC_RAW, SRC_CAM, SRC_QUAD };
 enum mode { MODE_PHOTO, MODE_VIDEO };
 enum hit { HIT_NONE, HIT_BACK, HIT_MORE, HIT_CONTROL, HIT_SHUTTER, HIT_VIDEO,
 	HIT_FACING, HIT_LENSES, HIT_THUMB, HIT_DIAL, HIT_MENU, HIT_VIEW };
@@ -138,6 +138,7 @@ static const char *device_path;
 
 static void note(const char *fmt, ...);
 #include "raw-source.h"
+#include "quad-source.h"
 
 /* ---- where things sit, in points ----------------------------------------- */
 
@@ -264,6 +265,7 @@ static void source_stop(void) {
 	gst_cam_close();
 #endif
 	raw_close();
+	quad_close();
 	if (src.fd >= 0) {
 		zmc_watch_fd(src.fd, NULL, NULL);
 		if (src.nbuf) {
@@ -461,8 +463,15 @@ static bool gst_cam_open(bool front) {
 static void source_start(enum source_kind want) {
 	source_stop();
 	switch (want) {
+	case SRC_QUAD:
 #if HAVE_GSTREAMER
 	case SRC_CAM:
+		if (ui.front && quad_open()) {
+			frame_alloc(FRAME_H, FRAME_W);
+			snprintf(src.name, sizeof(src.name), "front camera (IMX371)");
+			src.kind = SRC_QUAD;
+			break;
+		}
 		if (gst_cam_open(ui.front)) {
 			src.kind = SRC_CAM;
 			break;
@@ -799,6 +808,12 @@ static void capture_photo(void) {
 		}
 		note("taking a photo");
 		shot = raw_capture();
+		if (!shot) {
+			note("could not take a photo");
+			return;
+		}
+	} else if (src.kind == SRC_QUAD) {
+		shot = quad.seq ? quad_capture() : NULL;
 		if (!shot) {
 			note("could not take a photo");
 			return;
@@ -1495,6 +1510,8 @@ static void overlay(int page) {
 	/* the viewfinder: the frame's middle, filling the screen */
 	if (src.kind == SRC_RAW) {
 		raw_draw();
+	} else if (src.kind == SRC_QUAD) {
+		quad_draw();
 	} else if (src.frame) {
 		int fw = cairo_image_surface_get_width(src.frame), fh = cairo_image_surface_get_height(src.frame);
 		double k = fmax((double)zmc.width / fw, (double)zmc.height / fh);
@@ -1602,7 +1619,7 @@ static void source_cycle(void) {
 #if HAVE_GSTREAMER
 	} else if (src.kind == SRC_SCENE && !replay_path && !device_path) {
 		source_start(SRC_CAM);
-	} else if (src.kind == SRC_CAM) {
+	} else if (src.kind == SRC_CAM || src.kind == SRC_QUAD) {
 		source_start(SRC_SCENE);
 #endif
 	} else if (src.kind == SRC_SCENE) {
@@ -1651,7 +1668,7 @@ static void facing_toggle(void) {
 		return;
 	}
 #if HAVE_GSTREAMER
-	if (src.kind == SRC_CAM) {
+	if (src.kind == SRC_CAM || src.kind == SRC_QUAD) {
 		ui.front = !ui.front;
 		source_start(SRC_CAM);
 		return;
@@ -1952,6 +1969,13 @@ static void tick(void) {
 				note("camera: %s", why);
 				source_start(SRC_SCENE);
 			} else if (raw.seq != was) {
+				frame_arrived();
+			}
+		} else if (src.kind == SRC_QUAD) {
+			if (quad_poll()) {
+				if (ui.recording) {
+					quad_to_frame();
+				}
 				frame_arrived();
 			}
 		} else if (src.kind == SRC_SCENE) {

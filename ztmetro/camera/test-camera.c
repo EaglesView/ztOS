@@ -4,7 +4,95 @@
 #undef main
 #include <assert.h>
 
+/* The front camera's own steps, on made-up frames. */
+static uint32_t quad_rnd = 1;
+static int quad_noise(int n) {
+	quad_rnd = quad_rnd * 1664525u + 1013904223u;
+	return (int)(quad_rnd >> 16) % (2 * n + 1) - n;
+}
+
+static void test_quad(void) {
+	/* blocks of four pixels, packed in fives: against the plain sum */
+	enum { STRIDE = 5824, ROWS = 8 };
+	uint8_t *in = malloc(STRIDE * ROWS * 2);
+	uint16_t *out = calloc(Q_W * (ROWS + 1), 2);
+	for (int i = 0; i < STRIDE * ROWS * 2; i++) in[i] = i % 5 == 4 ? 0xaa : (uint8_t)(128 + quad_noise(127));
+	quad_bin_rows(in, STRIDE, out, 0, ROWS);
+	for (int y = 0; y < ROWS; y++) {
+		for (int x = 0; x < Q_W; x++) {
+			int want = 0;
+			for (int k = 0; k < 4; k++) {
+				int px = x * 2 + (k & 1), py = y * 2 + (k >> 1);
+				want += in[py * STRIDE + px / 4 * 5 + px % 4] * 4 + 2;
+			}
+			assert(out[y * Q_W + x] == want);
+		}
+	}
+	for (int x = 0; x < Q_W; x++) assert(out[ROWS * Q_W + x] == 0);	/* nothing past the end */
+	free(in);
+	free(out);
+
+	/* merging: a frame moved by a shake adds up, something that moved does not */
+	size_t n = (size_t)Q_W * Q_H;
+	uint16_t *ref = malloc(n * 2), *f = malloc(n * 2);
+	float *sum = malloc(n * 4), *weight = malloc(n * 4);
+#define SCENE(x, y) (255 + 300 + 200 * sin((x) / 37.0) * cos((y) / 23.0) + (((x) / 90 + (y) / 70) & 1) * 250)
+	for (int y = 0; y < Q_H; y++) {
+		for (int x = 0; x < Q_W; x++) {
+			size_t i = (size_t)y * Q_W + x;
+			ref[i] = (uint16_t)(SCENE(x, y) + quad_noise(15));
+			f[i] = (uint16_t)(SCENE(x - 10, y + 6) + quad_noise(15));
+			if (x > 1000 && x < 1200 && y > 800 && y < 1000) f[i] = 3000;
+			sum[i] = ref[i];
+			weight[i] = 1;
+		}
+	}
+	quad_merge(ref, f, sum, weight, 1);
+	double was = 0, now = 0, ghost = 0, m = 0, g = 0;
+	for (int y = 100; y < Q_H - 100; y += 3) {
+		for (int x = 100; x < Q_W - 100; x += 3) {
+			size_t i = (size_t)y * Q_W + x;
+			double t = SCENE(x, y), a = ref[i] - t, b = sum[i] / weight[i] - t;
+			if (x > 900 && x < 1300 && y > 700 && y < 1100) {
+				ghost = fmax(ghost, fabs(b));
+				g++;
+				continue;
+			}
+			was += a * a;
+			now += b * b;
+			m++;
+		}
+	}
+	printf("front camera: noise %.2f to %.2f with a second frame, most ghost %.1f\n", sqrt(was / m), sqrt(now / m), ghost);
+	assert(sqrt(now / m) < sqrt(was / m) * 0.8);
+	assert(g > 0 && ghost < 60);
+	free(ref);
+	free(f);
+	free(sum);
+	free(weight);
+
+	/* exposure: bright, dim and dark, and the dials */
+	int lines;
+	double again, k;
+	for (double lum = 1e-9; lum < 1; lum *= 2) {
+		for (int c = 0; c < 7 * 10; c++) {
+			ui.ctl[2] = c % 7;
+			ui.ctl[3] = c / 7;
+			quad.lum = lum;
+			quad_plan(&lines, &again, &k);
+			assert(lines >= 24 && lines <= 65000 && again >= 1 && again <= Q_AGAIN_MAX && k >= 1 && k < 40);
+			if (!c) assert(lines <= Q_LINES_DIM);
+		}
+	}
+	ui.ctl[2] = ui.ctl[3] = 0;
+	quad.lum = 0.145 / 1.3 / 3000;
+	quad_plan(&lines, &again, &k);
+	assert(lines % 723 < 4 || lines % 723 > 718);	/* whole periods of a lamp */
+	quad.lum = 0;
+}
+
 int main(void) {
+	test_quad();
 	assert(ui.ctl[4] == 6); /* startup must be zero EV, not -3 EV */
 	char temp[] = "/tmp/ztcamera-check-XXXXXX";
 	assert(mkdtemp(temp));
