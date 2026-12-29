@@ -31,6 +31,16 @@ Phone details are for the Galaxy S9 (starlte) unless an entry says otherwise.
   - the kernel and its build;
   - the shell that is running and its wlroots version;
   - uptime.
+- OnePlus 6: all three cameras work in ztCamera, with autofocus, zoom, flash, photos merged
+  from several frames, and 30 frames a second video with sound. Some of it is still
+  uncalibrated or untested; see `devices/oneplus-enchilada/CAMERA.md`.
+- ztCamera, on the OnePlus 6: a tap measures the light and a slide makes it brighter or
+  darker; shapes and sizes for photos and videos; landscape photos and videos; icons that
+  glide round as the phone turns.
+- Gallery, an app of its own: albums, editing, search by content, videos with a player, and
+  a layout for a phone held sideways.
+- OnePlus 6: a service that starts with the session tells apps which way up the phone is.
+- ztMETRO: `rotation_apps` in the config names apps that turn while the rest stays upright.
 - This changelog.
 
 ### Changed

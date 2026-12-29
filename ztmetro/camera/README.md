@@ -40,7 +40,7 @@ shutter now uses the same glyph. The SVG remains an icon-theme fallback.
   shutter speed and exposure dials work; focus is fixed.
 
 * The OnePlus 6's rear cameras (same file). The main one (IMX519) is read at half size
-  for the viewfinder, in full for photos in fair light (16 MP), and from 1.7x its middle
+  for the viewfinder and photos, in full (16 MP) if the menu asks for it, and from 1.7x its middle
   in full, so zoom to about 2x costs a photo no detail. The second one (IMX376) sees the
   same view 1.06 times larger, in 5 MP: it is no telephoto lens, so zoom does not switch to
   it; the lens button does. Pinch or tap 1/2/4 to zoom (to 6x), tap the picture to focus

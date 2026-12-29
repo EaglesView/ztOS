@@ -46,7 +46,7 @@ the phone boots or that hardware features work.
 
 ## OnePlus 6 cameras
 
-All three work in ztCamera (see `ztmetro/camera/README.md`). The overlay's udev rules
+All three work in ztCamera: `CAMERA.md` has what works, what was learned and what is open. The overlay's udev rules
 `70-ztos-camera-buffers.rules` and `71-ztos-camera-light.rules` are needed: the second
 gives the camera the flash LEDs and cuts the lens motors' power at once, without which
 half of the main sensor's starts give no picture.
