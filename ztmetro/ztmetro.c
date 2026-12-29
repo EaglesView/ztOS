@@ -7680,7 +7680,7 @@ static int read_battery(void) {
 		snprintf(path, sizeof(path), "/sys/class/power_supply/%s/capacity", e->d_name);
 		f = fopen(path, "r");
 		if (f) {
-			if (fscanf(f, "%d", &found) != 1) found = -1;
+			if (fscanf(f, "%d", &found) != 1 || !battery_percent_valid(found)) found = -1;
 			fclose(f);
 		}
 	}
