@@ -644,6 +644,7 @@ struct zt_server {
 	float frame[16];	/* view points to output points */
 	/* the turn between two orientations (see "the turn") */
 	bool rotation_enabled;	/* config `rotation`: the sensor's orientation is followed at all */
+	char rotation_apps[256];	/* config `rotation_apps`: with `rotation` off, these turn all the same */
 	bool rotation_lock;	/* config `rotation_lock`: the ROTATION LOCK quick action (upright) */
 	int rot_told;		/* what ztoscsf-sensord was last told: -1 nothing, 0 off, 1 on */
 	bool rot_instant;	/* the sensor's last line said `instant`: no animation for it */
@@ -1520,6 +1521,7 @@ static const struct {
 	{ "ztcontacts", true },
 	{ "ztmessages", true },
 	{ "superscan", true },		/* the browser */
+	{ "ztos.ca.ztos.gallery", true },	/* (made with the ztOS SDK, whose windows are "ztos.<id>") */
 	/* upright only */
 	{ "ztphone", false },
 	{ "ztcamera", false },
@@ -4834,6 +4836,7 @@ static void load_config(struct zt_server *server) {
 	server->dm_cfg = (struct dm_config){ .launch_delay = 800, .sys_stats = true, .event_banners = true };
 	/* screen rotation: off until the sensor's axes are confirmed on the phone */
 	server->rotation_enabled = false;
+	server->rotation_apps[0] = 0;
 	server->rotation_lock = false;
 	FILE *f = fopen(path, "r");
 	if (!f) {
@@ -4959,6 +4962,9 @@ static void load_config(struct zt_server *server) {
 		} else if (strcmp(key, "rotation") == 0) {
 			/* the master switch: the sensor's orientation followed at all */
 			server->rotation_enabled = strcmp(value, "on") == 0 || strcmp(value, "1") == 0;
+		} else if (strcmp(key, "rotation_apps") == 0) {
+			/* app ids, commas between them: for a phone whose shell stays upright */
+			snprintf(server->rotation_apps, sizeof(server->rotation_apps), "%s", value);
 		} else if (strcmp(key, "split") == 0) {
 			/* the landscape split's cover-flow width, points (its divider dragged) */
 			int n = atoi(value);
@@ -5021,7 +5027,7 @@ static void load_config(struct zt_server *server) {
  * before is forgotten: only a new `orientation` line turns the screen. */
 #define SENSORD_CTL	"/run/ztoscsf-sensord.ctl"
 static void rot_tell_sensor(struct zt_server *server) {
-	int want = server->rotation_enabled && !server->rotation_lock ? 1 : 0;
+	int want = (server->rotation_enabled || server->rotation_apps[0]) && !server->rotation_lock ? 1 : 0;
 	if (!want) {
 		server->orient_sensor = -1;
 	}
@@ -19963,7 +19969,7 @@ static void ctl_command(struct zt_server *server, char *line) {
 		 * (see "the view frame" for the mapping). Not listened to with the
 		 * `rotation` switch off or ROTATION LOCK on. */
 		bool instant = strstr(line, "instant") != NULL;
-		if (!server->rotation_enabled || server->rotation_lock) {
+		if ((!server->rotation_enabled && !server->rotation_apps[0]) || server->rotation_lock) {
 			wlr_log(WLR_DEBUG, "orientation %d: not followed (rotation %s, lock %s)", id,
 				server->rotation_enabled ? "on" : "off", server->rotation_lock ? "on" : "off");
 		} else {
@@ -22187,6 +22193,37 @@ static bool rot_front_turns(struct zt_server *server) {
 	return true;
 }
 
+/* Whether `rotation_apps` names this app (an app_id, or a command's program). */
+static bool rot_app_listed(const struct zt_server *server, const char *id) {
+	size_t n = id ? strlen(id) : 0;
+	for (const char *p = server->rotation_apps; n && *p; ) {
+		p += strspn(p, ", ");
+		size_t len = strcspn(p, ", ");
+		if (len == n && !strncmp(p, id, n)) {
+			return true;
+		}
+		p += len;
+	}
+	return false;
+}
+
+/* Whether the sensor counts now: always with the master switch on, and else
+ * only while an app of `rotation_apps` is in front or being launched. */
+static bool rot_follows(struct zt_server *server) {
+	if (server->rotation_enabled || !server->rotation_apps[0]) {
+		return server->rotation_enabled;
+	}
+	if (server->shown) {
+		return rot_app_listed(server, server->shown->xdg_toplevel->app_id);
+	}
+	char name[128];
+	if (sscanf(server->pending_command, "%127s", name) == 1) {
+		const char *base = strrchr(name, '/');
+		return rot_app_listed(server, base ? base + 1 : name);
+	}
+	return false;
+}
+
 /* Which orientation the screen should be in now: the test override, else the
  * sensor's (only with the master switch on and ROTATION LOCK off), then
  * upright for anything that is only laid out upright. `urgent`: upright
@@ -22197,7 +22234,7 @@ static int rot_target_urgent(struct zt_server *server, bool *urgent) {
 	*urgent = false;
 	if (server->orient_forced >= 0) {
 		want = server->orient_forced;
-	} else if (server->rotation_enabled && !server->rotation_lock && server->orient_sensor >= 0) {
+	} else if (rot_follows(server) && !server->rotation_lock && server->orient_sensor >= 0) {
 		want = server->orient_sensor;
 	}
 	/* (on a turned panel, a tablet, the lock turns with the rest) */
