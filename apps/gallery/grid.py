@@ -4,11 +4,12 @@ import time
 
 import ztos
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen
+from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from brain import MONTHS
-from common import FRENCH, count_of, tr
+from common import FRENCH, counted, tr
+from player import clock
 
 ACROSS, GAP, HEAD = 4, 3, 40
 
@@ -18,6 +19,23 @@ def month(when: float) -> str:
         return tr("no date", "sans date")
     t = time.localtime(when)
     return f"{MONTHS[t.tm_mon - 1][FRENCH]} {t.tm_year}"
+
+
+def film_mark(p, r, seconds: float):
+    """On a video's small picture: that it plays, and how long."""
+    font = ztos._font(ztos.FONT_SEMIBOLD, 12)
+    text = clock(round(seconds)) if seconds else ""
+    w = QFontMetricsF(font).horizontalAdvance(text) + (24 if text else 18)
+    box = QRectF(r.right() - w - 4, r.bottom() - 22, w, 18)
+    p.fillRect(box, QColor(0, 0, 0, 150))
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor("white"))
+    x, y = box.x() + 6, box.center().y()
+    p.drawPolygon(QPolygonF([QPointF(x, y - 5), QPointF(x + 8, y), QPointF(x, y + 5)]))
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QColor("white"))
+    p.setFont(font)
+    p.drawText(box.adjusted(18, 0, 0, 0), Qt.AlignLeft | Qt.AlignVCenter, text)
 
 
 class Grid(ztos._Pressable):
@@ -173,6 +191,8 @@ class Grid(ztos._Pressable):
             c = r.center()
             p.drawLine(c + QPointF(-8, -8), c + QPointF(8, 8))
             p.drawLine(c + QPointF(8, -8), c + QPointF(-8, 8))
+        if photo.film:
+            film_mark(p, r, self.g.longs.get(photo.key, 0))
         if self.choosing:
             if picked:
                 p.fillRect(r, QColor(0, 0, 0, 90))
@@ -223,6 +243,8 @@ class Cover(ztos._Pressable):
                 p.drawImage(to, image)
             else:
                 p.drawImage(r, image)
+            if self.photos[0].film:
+                film_mark(p, r, self.g.longs.get(self.photos[0].key, 0))
         elif self.glyph:
             from PySide6.QtCore import QByteArray
             from PySide6.QtSvg import QSvgRenderer
@@ -234,7 +256,7 @@ class Cover(ztos._Pressable):
         p.drawText(QRectF(0, side + 4, side, 22), Qt.AlignLeft | Qt.AlignVCenter, name)
         p.setFont(ztos._font(ztos.FONT_REGULAR, 13))
         p.setPen(ztos.GREY)
-        p.drawText(QRectF(0, side + 24, side, 18), Qt.AlignLeft | Qt.AlignVCenter, count_of(len(self.photos)))
+        p.drawText(QRectF(0, side + 24, side, 18), Qt.AlignLeft | Qt.AlignVCenter, counted(self.photos))
 
 
 class Pair(QWidget):

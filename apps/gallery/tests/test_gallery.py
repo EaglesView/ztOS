@@ -72,6 +72,26 @@ class LibraryTests(Case):
         p = self.home / "Pictures/bad.jpg"; p.parent.mkdir(); p.write_bytes(b"no"); self.look()
         self.assertTrue(library.Thumbs(self.home / "c").get(self.lib.photos[0]).isNull()); self.assertTrue(library.load(str(p)).isNull())
 
+class FilmTests(Case):
+    def film(self, name, seconds=2, size="64x36", kind="testsrc2"):
+        import shutil, subprocess
+        if not shutil.which("ffmpeg"): self.skipTest("no ffmpeg")
+        p = self.home / name; p.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"{kind}=s={size}:r=10:d={seconds}", "-c:v", "mpeg4", str(p)], check=True)
+        return str(p)
+    def test_videos_are_in_the_roll(self):
+        v = self.film("Pictures/ztCamera/VID_261229_040402.mp4"); a = self.put("Pictures/ztCamera/IMG_261228_145030_0.png"); self.look()
+        self.assertEqual([p.path for p in self.lib.roll()], [v, a]); self.assertEqual([p.film for p in self.lib.roll()], [True, False])
+        t = library.Thumbs(self.home / "cache"); film = self.lib.roll()[0]
+        self.assertEqual(library.Films.long(film), 0.0); self.assertEqual(t.get(film).size().width(), 256)
+        self.assertAlmostEqual(library.Films.long(film), 2, 1); self.assertEqual(library.load(v).size().toTuple(), (64, 36))
+        self.assertEqual(self.lib.delete([v]), []); self.assertEqual([was for _, was in self.lib.deleted()], [v])
+        t.tidy([]); self.assertTrue(library.Films.files(film)[0].exists())
+    def test_a_video_that_is_not_one(self):
+        p = self.home / "Pictures/bad.mp4"; p.parent.mkdir(); p.write_bytes(b"no"); library.Thumbs(self.home / "c")
+        self.assertTrue(library.load(str(p)).isNull()); self.assertFalse(list((self.home / "c").iterdir()))
+
+
 class PixelTests(Case):
     def test_adjust(self):
         i = picture(4, 4, "#406080")

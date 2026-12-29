@@ -8,6 +8,7 @@ photo in one moves and copies nothing, and taking it out loses nothing."""
 import hashlib
 import os
 import re
+import subprocess
 import time
 import urllib.parse
 from pathlib import Path
@@ -16,13 +17,18 @@ from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtGui import QImage, QImageIOHandler, QImageReader
 
 KINDS = {"jpg", "jpeg", "jfif", "png", "webp", "bmp", "gif", "heic", "heif", "avif", "tif", "tiff"}
+FILMS = {"mp4", "m4v", "mov", "webm", "mkv", "3gp", "avi"}
 ROLL = ("ztCamera", "Camera", "DCIM")   # the camera's folders, in ~/Pictures (and ~/DCIM)
 MOST = 24_000_000                       # pixels: more than any phone here takes
 THUMB = 256
 
 
 def readable() -> set:
-    return KINDS & {bytes(f).decode() for f in QImageReader.supportedImageFormats()}
+    return FILMS | KINDS & {bytes(f).decode() for f in QImageReader.supportedImageFormats()}
+
+
+def is_film(path: str) -> bool:
+    return path.rsplit(".", 1)[-1].lower() in FILMS
 
 
 class Photo:
@@ -31,6 +37,10 @@ class Photo:
     def __init__(self, path: str, stat: os.stat_result):
         self.path, self.stamp, self.size = path, stat.st_mtime_ns, stat.st_size
         self.when = taken(os.path.basename(path), stat.st_mtime)
+
+    @property
+    def film(self) -> bool:
+        return is_film(self.path)
 
     @property
     def key(self) -> str:
@@ -269,7 +279,9 @@ def on_its_side(reader: QImageReader) -> bool:
 
 def load(path: str, box: QSize = None) -> QImage:
     """The picture the right way up; with `box`, no larger than it needs to be
-    to fill the screen (much faster for a JPEG)."""
+    to fill the screen (much faster for a JPEG). Of a video, its first picture."""
+    if is_film(path):
+        path = Films.of(path)[0]
     reader = QImageReader(path)
     reader.setAutoTransform(True)
     reader.setDecideFormatFromContent(True)
@@ -307,12 +319,51 @@ def square(image: QImage, side: int = THUMB) -> QImage:
     return cut.scaled(side, side, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
 
 
+class Films:
+    """The first picture of each video, how long it is and how large, taken out once by
+    ffmpeg and kept beside the small pictures. In software, always: the OnePlus 6's
+    video chip has hung the whole phone."""
+    folder = None
+
+    @classmethod
+    def files(cls, photo: Photo) -> tuple:
+        return cls.folder / f"{photo.key}.film.jpg", cls.folder / f"{photo.key}.film.txt"
+
+    @classmethod
+    def of(cls, path: str) -> tuple:
+        """(its picture's file, seconds). Slow the first time."""
+        photo = Photo(path, os.stat(path))
+        picture, words = cls.files(photo)
+        if not words.exists() or not picture.exists():
+            new = picture.with_name(f"{photo.key}.{os.getpid()}-{time.monotonic_ns():x}.jpg")
+            try:
+                subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-hwaccel", "none", "-i", path, "-map", "0:v:0", "-frames:v", "1", "-q:v", "3", str(new)],
+                               check=True, timeout=30, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                said = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+                                      check=True, timeout=15, capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+                os.replace(new, picture)
+            except (OSError, subprocess.SubprocessError):
+                new.unlink(missing_ok=True)
+                return "", 0.0
+            words.write_text(said)
+        return str(picture), cls.long(photo)
+
+    @classmethod
+    def long(cls, photo: Photo) -> float:
+        """Seconds; 0 as long as nobody has looked."""
+        try:
+            return float(cls.files(photo)[1].read_text())
+        except (OSError, ValueError, TypeError):
+            return 0.0
+
+
 class Thumbs:
     """The small pictures, kept on the phone so that each is only made once."""
 
     def __init__(self, folder):
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
+        Films.folder = self.folder
 
     def file(self, photo: Photo, ext: str) -> Path:
         return self.folder / f"{photo.key}.{ext}"

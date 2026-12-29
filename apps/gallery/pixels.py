@@ -21,9 +21,15 @@ def use(path: str):
     lib.refine.argtypes = [p, i, p, i, i, i, i, f]
     lib.unfringe.argtypes = [p, i, p, i, i, i, i]
     lib.likeness.argtypes = [p, i, i, p, p]
-    for name in ("adjust", "suggest", "unfringe", "likeness"):
+    lib.opaque.argtypes = [p, i]
+    for name in ("adjust", "suggest", "unfringe", "likeness", "opaque"):
         getattr(lib, name).restype = None
     _lib = lib
+
+
+def opaque(at: int, count: int):
+    """`count` pixels at that address of memory."""
+    _lib.opaque(at, count)
 
 
 def _at(image: QImage):

@@ -183,3 +183,11 @@ void likeness(const float *rows, int count, int n, const float *words, float *to
 		to[i] = sum;
 	}
 }
+
+/* A video's pixels come with nothing in their fourth byte; what is then drawn over
+ * them would mix with that. */
+void opaque(uint32_t *px, int n) {
+	for (int i = 0; i < n; i++) {
+		px[i] |= 0xff000000u;
+	}
+}

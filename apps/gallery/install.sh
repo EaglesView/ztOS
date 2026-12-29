@@ -18,7 +18,8 @@ for f in .*.new; do [ -f "$f" ] && n=${f#.} && mv -f "$f" "${n%.new}"; done
 cd ~/.local/share/applications
 # other apps may open pictures with it
 sed -i 's|^\(Exec=.*ca.ztos.gallery\)$|\1 %f|; s|^Categories=.*|Categories=Graphics;Viewer;Photography;|' ca.ztos.gallery.desktop
-grep -q ^MimeType ca.ztos.gallery.desktop || echo 'MimeType=image/jpeg;image/png;image/bmp;image/gif;' >> ca.ztos.gallery.desktop
+sed -i '/^MimeType/d' ca.ztos.gallery.desktop
+echo 'MimeType=image/jpeg;image/png;image/bmp;image/gif;video/mp4;video/quicktime;video/webm;video/x-matroska;' >> ca.ztos.gallery.desktop
 sed -i '/^$/d' ca.ztos.gallery.desktop
 # the entry it had while it was a part of Zorro
 rm -f ztos.ca.ztos.gallery.desktop

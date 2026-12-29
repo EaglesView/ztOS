@@ -7,8 +7,9 @@ import ztos
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QWidget
 
-from common import Gallery, count_of, tr
+from common import Gallery, count_of, counted, tr
 from grid import Cover, Grid, Pair
+import library
 from library import Photo
 from viewer import Bar, Viewer
 
@@ -34,7 +35,10 @@ class Actions:
             then()
             if failed:
                 ztos.message(tr("Not deleted", "Non supprimé"), "\n".join(map(os.path.basename, failed[:5])))
-        ztos.message(tr("Delete this photo?" if n == 1 else f"Delete {n} photos?", "Supprimer cette photo ?" if n == 1 else f"Supprimer {n} photos ?"),
+        film = n == 1 and library.is_film(paths[0])
+        what = (tr("Delete this video?", "Supprimer cette vidéo ?") if film else tr("Delete this photo?", "Supprimer cette photo ?") if n == 1
+                else tr(f"Delete {counted(paths)}?", f"Supprimer {counted(paths)} ?"))
+        ztos.message(what,
                      tr("You can bring it back from “recently deleted”." if n == 1 else "You can bring them back from “recently deleted”.",
                         "Vous pourrez la reprendre dans « supprimées »." if n == 1 else "Vous pourrez les reprendre dans « supprimées »."),
                      (tr("delete", "supprimer"), tr("cancel", "annuler")), answered)
@@ -63,7 +67,7 @@ class Choose(ztos.Page):
         self.a, self.paths, self.then = actions, paths, then
         self.entry(tr("new album", "nouvel album"), "", self.new)
         for name, photos in actions.g.lib.albums().items():
-            self.entry(name, count_of(len(photos)), lambda n=name: self.put(n))
+            self.entry(name, counted(photos), lambda n=name: self.put(n))
 
     def new(self):
         def made(name):
@@ -242,7 +246,7 @@ class Deleted(ztos.Page):
                 self.grid.stop_choosing()
                 self.fill()
                 self.g.changed.emit()
-        ztos.message(tr("Delete for good?", "Supprimer pour de bon ?"), tr(f"{count_of(len(picks))}. This cannot be undone.", f"{count_of(len(picks))}. C'est définitif."),
+        ztos.message(tr("Delete for good?", "Supprimer pour de bon ?"), tr(f"{counted(picks)}. This cannot be undone.", f"{counted(picks)}. C'est définitif."),
                      (tr("delete", "supprimer"), tr("cancel", "annuler")), answered)
 
     def back(self):
@@ -288,7 +292,7 @@ class Albums(ztos.Page):
             self.section(tr("other folders", "autres dossiers"))
             self._pairs([Cover(self.g, n, p, lambda n=n: self._open(n, lambda: lib.folders().get(n, []))) for n, p in folders.items()])
         if gone:
-            self.entry(tr("recently deleted", "supprimées récemment"), count_of(len(gone)), lambda: self.a.app.push(Deleted(self.a)))
+            self.entry(tr("recently deleted", "supprimées récemment"), counted([p for p, _ in gone]), lambda: self.a.app.push(Deleted(self.a)))
         self._fit()
         self.scroll_to(at)
 
@@ -337,7 +341,7 @@ class Search(ztos.Page):
         elif found and not sure:
             text = tr("Nothing certain. The closest:", "Rien de sûr. Les plus proches :")
         elif found:
-            text = count_of(found)
+            text = counted(self.grid.photos)
         else:
             text = tr("Type what is in the photo, or when it was taken. The photos never leave the phone.",
                       "Écrivez ce qu'on voit sur la photo, ou sa date. Les photos ne quittent jamais le téléphone.")
@@ -364,7 +368,7 @@ class Search(ztos.Page):
         self.g.search(text, found)
 
 
-NO_ROLL = tr("The photos you take appear here.", "Les photos que vous prenez apparaissent ici.")
+NO_ROLL = tr("The photos and videos you take appear here.", "Les photos et vidéos que vous prenez apparaissent ici.")
 NO_LIKED = tr("Photos you give a heart are kept here.", "Les photos que vous aimez sont gardées ici.")
 NO_STICKERS = tr("Hold what stands out in a photo to lift it out, and save it here.", "Maintenez le sujet d'une photo pour le détacher et le garder ici.")
 NO_ALBUM = tr("Nothing in it yet: hold a photo anywhere, then “add to”.", "Encore vide : maintenez une photo, puis « ajouter ».")

@@ -14,3 +14,4 @@ The photos on the phone. Nothing leaves it.
     ZIG=/path/to/zig ZTOS_PASSWORD=... ./install.sh       # to the phone
     python3 build.py host --parts && python3 build.py models
     CLIP=build/search python3 tests/test_gallery.py        # on this computer
+- **videos** are among the photos, marked with their length. Tap one to play it: pause, ten seconds back or on, a bar to drag, sound on or off. Held sideways, picture and buttons turn. It needs `mpv` (libmpv) and `ffmpeg`, and decodes on the processor.

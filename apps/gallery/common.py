@@ -26,6 +26,16 @@ def count_of(n: int) -> str:
     return tr(f"{n} photo" if n == 1 else f"{n} photos", f"{n} photo" if n < 2 else f"{n} photos")
 
 
+def counted(photos) -> str:
+    """How many, and of what: photos, videos, or some of each."""
+    n, films = len(photos), sum(library.is_film(getattr(p, "path", p)) for p in photos)
+    if not films:
+        return count_of(n)
+    if films == n:
+        return tr(f"{n} video" if n == 1 else f"{n} videos", f"{n} vidéo" if n < 2 else f"{n} vidéos")
+    return tr(f"{n} items", f"{n} éléments")
+
+
 def unpacked(home: Path) -> Path:
     """The compiled parts, as files: a program cannot be run from in the app's
     own archive."""
@@ -63,6 +73,7 @@ class Gallery(QObject):
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(3)
         self.small: OrderedDict = OrderedDict()
+        self.longs: dict = {}           # videos: seconds, by key
         self.asked: set = set()
         self.turn = 0
         self.scanning = self.scan_again = self.closed = False
@@ -146,6 +157,8 @@ class Gallery(QObject):
             def done(image, key=photo.key):
                 self.asked.discard(key)
                 self.small[key] = library.QImage() if isinstance(image, Exception) else image
+                if photo.film:
+                    self.longs[key] = library.Films.long(photo)
                 while len(self.small) > 360:
                     self.small.popitem(last=False)
                 self.thumbed.emit(key)

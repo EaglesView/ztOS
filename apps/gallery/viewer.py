@@ -2,17 +2,19 @@
 closer, tap for the buttons, hold the subject to lift it out."""
 
 import os
+import sys
 import time
 from collections import OrderedDict
 
 import ztos
 from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QRectF, QSize, QSizeF, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPen
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 import library
 import pixels
 from common import tr
+from player import clock
 
 HOLD_MS, SLOP, BETWEEN, CLOSEST = 420, 9, 20, 6.0
 
@@ -52,6 +54,7 @@ class Canvas(QWidget):
         self.base = self.full = self.before = self.after = QImage()
         self.zoom, self.pan, self.slide = 1.0, QPointF(), 0.0
         self.choosing = self.busy = self.locked = False
+        self.film = False               # a video: a tap plays it, and there is nothing to lift
         self.lifted, self.from_rect, self.lift, self.offset = QImage(), QRectF(), 0.0, QPointF()
         self.mark = None
         self.points: dict = {}
@@ -260,7 +263,7 @@ class Canvas(QWidget):
                 self._hold.stop()
                 self._rest.stop()
                 self.moved = True
-                if self.lifted.isNull() and not self.base.isNull() and not self.locked:
+                if self.lifted.isNull() and not self.base.isNull() and not self.locked and not self.film:
                     self._stop()
                     self.slide = 0.0
                     self.mode, self.grab = "pinch", (between, middle, self.zoom, QPointF(self.pan))
@@ -285,7 +288,7 @@ class Canvas(QWidget):
             self._stop()
         self.start = QPointF(self.offset if not self.lifted.isNull() else self.pan)
         self.slide0 = self.slide
-        if self.lifted.isNull() and not self.busy and not self.choosing and self._where(pos):
+        if self.lifted.isNull() and not self.busy and not self.choosing and not self.film and self._where(pos):
             self._rest.start()
             self._hold.start()
 
@@ -358,6 +361,9 @@ class Canvas(QWidget):
             if where:
                 self.picked.emit(where)
             return
+        if self.film:
+            self.tapped.emit()
+            return
         then, at = self.last_tap
         if ms - then < 320 and (pos - at).manhattanLength() < 40:
             self.last_tap = (0.0, QPointF())
@@ -399,6 +405,16 @@ class Canvas(QWidget):
             if not seen.isEmpty():
                 kx, ky = image.width() / f.width(), image.height() / f.height()
                 p.drawImage(seen, image, QRectF((seen.x() - f.x()) * kx, (seen.y() - f.y()) * ky, seen.width() * kx, seen.height() * ky))
+        if self.film and not self.slide:
+            c = QRectF(self.rect()).center()
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(QPen(QColor("white"), 2))
+            p.setBrush(QColor(0, 0, 0, 120))
+            p.drawEllipse(c, 34, 34)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("white"))
+            p.drawPolygon(QPolygonF([c + QPointF(-9, -15), c + QPointF(17, 0), c + QPointF(-9, 15)]))
+            p.setBrush(Qt.NoBrush)
         if not self.lifted.isNull():
             p.fillRect(self.rect(), QColor(0, 0, 0, int(170 * max(0.0, min(1.0, self.lift)))))
             p.setRenderHint(QPainter.SmoothPixmapTransform)
@@ -484,7 +500,8 @@ class Viewer(QWidget):
         self.note = Note(self)
         c = self.canvas
         c.turned.connect(self.turn)
-        c.tapped.connect(lambda: self.bar.setVisible(not self.bar.isVisible()))
+        self.player = None
+        c.tapped.connect(self.tapped)
         c.resting.connect(self.think)
         c.held.connect(self.lift)
         c.picked.connect(self.lift)
@@ -508,9 +525,46 @@ class Viewer(QWidget):
             on = self.g.lib.is_favourite(self.photo.path)
             self.bar.buttons["favourite"].set_glyph("glyphs/heart-on.svg" if on else "glyphs/heart.svg")
             self.bar.buttons["favourite"].redraw()
-            self.bar.only(*self.USUAL)
+            self.bar.only(*(n for n in self.USUAL if n != "edit" or not self.photo.film))
+
+    # a video
+    def tapped(self):
+        if self.photo.film:
+            self.play()
+        else:
+            self.bar.setVisible(not self.bar.isVisible())
+
+    def play(self):
+        if self.player is not None or self.canvas.base.isNull():
+            return
+        from player import Player
+        try:
+            self.player = Player(self, self.photo.path, self.canvas.base.size(), self.canvas.base)
+        except (OSError, RuntimeError, AttributeError) as error:
+            print("gallery:", error, file=sys.stderr, flush=True)
+            self.note.say(tr("Videos need mpv, which is not here.", "Les vidéos demandent mpv, qui n'est pas là."))
+            return
+        self.player.over.connect(self.stop)
+        self.player.turned.connect(self.swiped)
+        self.player.setGeometry(self.rect())
+        self.player.show()
+        self.player.raise_()
+
+    def stop(self):
+        player, self.player = self.player, None
+        if player is not None:
+            player.hide()
+            player.close_film()
+            player.deleteLater()
+
+    def swiped(self, step):
+        if 0 <= self.at + step < len(self.photos):
+            self.stop()
+            self.turn(step)
 
     def resizeEvent(self, event):
+        if self.player is not None:
+            self.player.setGeometry(self.rect())
         self.canvas.setGeometry(self.rect())
         self.bar.setGeometry(0, self.height() - 80, self.width(), 80)
         self.bases.clear()
@@ -554,7 +608,7 @@ class Viewer(QWidget):
             self.bases.popitem(last=False)
         if key == self.photo.key:
             if image.isNull():
-                self.note.say(tr("This picture cannot be read.", "Cette image est illisible."), 0)
+                self.note.say(tr("This video cannot be read." if self.photo.film else "This picture cannot be read.", "Cette vidéo est illisible." if self.photo.film else "Cette image est illisible."), 0)
             self.canvas.swap(image)
         self._sides()
 
@@ -564,6 +618,9 @@ class Viewer(QWidget):
     def present(self):
         if self.width() < 10 or not self.photos:
             return
+        if self.player is not None and self.player.path != self.photo.path:
+            self.stop()
+        self.canvas.film = self.photo.film
         self.cut = None
         self.job += 1
         self.canvas.choosing = False
@@ -582,6 +639,7 @@ class Viewer(QWidget):
         here = self.photo.path
         kept = [self.g.lib.by_path[p.path] for p in self.photos if p.path in self.g.lib.by_path]
         if not kept:
+            self.stop()
             QTimer.singleShot(0, lambda: self.app.page is self and self.app.pop())
             return
         same = here in self.g.lib.by_path
@@ -619,7 +677,7 @@ class Viewer(QWidget):
     def ahead(self):
         """Plugged in, the outline is found before anyone asks: then lifting is
         at once. On the battery it is not worth the charge."""
-        if self.app.page is self and not self.canvas.base.isNull() and ztos.battery().get("charging"):
+        if self.app.page is self and not self.photo.film and not self.canvas.base.isNull() and ztos.battery().get("charging"):
             self.g.mask(self.photo, self.canvas.base, lambda _: None, self._wanted())
 
     def _wanted(self):
@@ -669,7 +727,7 @@ class Viewer(QWidget):
         if not self.canvas.full.isNull():
             return self.canvas.full.size()
         from PySide6.QtGui import QImageReader
-        reader = QImageReader(photo.path)
+        reader = QImageReader(library.Films.of(photo.path)[0] if photo.film else photo.path)
         reader.setAutoTransform(True)
         reader.setDecideFormatFromContent(True)
         size = reader.size()
@@ -743,9 +801,10 @@ class Viewer(QWidget):
 
     def more(self):
         ztos.menu(self.bar.buttons["more"], [
+            (tr("play", "lire"), self.play) if self.photo.film else
             (tr("remove background", "enlever l'arrière-plan"), self.remove_background),
             (tr("add to an album", "ajouter à un album"), lambda: self.actions.add_to_album([self.photo.path])),
-            (tr("copy", "copier"), self.copy),
+            *(() if self.photo.film else ((tr("copy", "copier"), self.copy),)),
             (tr("details", "détails"), self.details)])
 
     def copy(self):
@@ -766,11 +825,16 @@ class Viewer(QWidget):
         folder = os.path.relpath(os.path.dirname(photo.path), self.g.home)
         inside = [n for n, ps in self.g.lib.albums().items() if any(p.path == photo.path for p in ps)]
         text = f"{when}\n{size.width()} × {size.height()},  {weight}\n{folder}"
+        if photo.film:
+            text = text.replace("\n", f"\n{clock(round(library.Films.long(photo)))},  ", 1)
         if inside:
             text += "\n" + tr("In: ", "Dans : ") + ", ".join(inside)
         ztos.message(os.path.basename(photo.path), text)
 
     def back(self) -> bool:
+        if self.player is not None:
+            self.stop()
+            return True
         if not self.canvas.lifted.isNull() or self.canvas.choosing or self.canvas.busy:
             self.put_down()
             return True
