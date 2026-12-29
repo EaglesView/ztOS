@@ -13913,6 +13913,10 @@ static void server_request_activate(struct wl_listener *listener, void *data) {
 		if (t->xdg_toplevel == asked && t != server->shown && t->mapped &&
 				wl_resource_get_client(event->surface->resource) == front) {
 			show_toplevel(server, t);
+			/* (the app moves from one to the other itself: no turn of the page) */
+			snap(server, &server->app_angle, 0.0f);
+			snap(server, &server->app_alpha, 1.0f);
+			server->leaving = NULL;
 			break;
 		}
 	}
