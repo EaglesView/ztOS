@@ -330,10 +330,12 @@ class Search(ztos.Page):
         if not self.box.text():
             self.box.field.setFocus()
 
-    def say(self, found=None):
+    def say(self, found=None, sure=True):
         known, all_ = self.g.progress()
         if found == 0:
             text = tr("Nothing found.", "Rien trouvé.")
+        elif found and not sure:
+            text = tr("Nothing certain. The closest:", "Rien de sûr. Les plus proches :")
         elif found:
             text = count_of(found)
         else:
@@ -354,11 +356,11 @@ class Search(ztos.Page):
             self.say()
             return
 
-        def found(photos):
+        def found(photos, sure):
             if turn == self.turn:
                 if [p.key for p in photos] != [p.key for p in self.grid.photos]:
                     self.grid.show_photos(photos)
-                self.say(len(photos))
+                self.say(len(photos), sure)
         self.g.search(text, found)
 
 

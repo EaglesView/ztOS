@@ -79,6 +79,7 @@ class Gallery(QObject):
         self.index = brain.Index(self.home / ".local/share/ztos/data/ca.ztos.gallery/search.index")
         self.failed: set = set()
         self.masks: OrderedDict = OrderedDict()
+        self.masking: dict = {}
         self.looking = False
         self.watch = QFileSystemWatcher(self)
         self._soon = QTimer(self, singleShot=True, interval=700)
@@ -161,12 +162,23 @@ class Gallery(QObject):
             done(self.masks[photo.key])
             return
 
+        # the finger that rests on it and the hold that follows ask for the same one
+        if photo.key in self.masking:
+            self.masking[photo.key].append(done)
+            return
+        self.masking[photo.key] = [done]
+        ztos.performance("big")
+
         def got(answer):
             if answer:
                 self.masks[photo.key] = answer
                 while len(self.masks) > 24:
                     self.masks.popitem(last=False)
-            done(answer)
+            waiting = self.masking.pop(photo.key)
+            if not self.masking:
+                ztos.performance("normal")
+            for each in waiting:
+                each(answer)
         self.brain.ask("M", lambda: pixels.rgb(image, pixels.SIDE), self.here(got), brain.Brain.URGENT, wanted)
 
     # what is in each photo
@@ -204,12 +216,12 @@ class Gallery(QObject):
         return known, len(self.lib.photos)
 
     def search(self, text: str, done):
-        """`done(photos)`: by date, by the name of the file, album or folder, and
-        by what is in them, in that order."""
+        """`done(photos, sure)`: by date, by the name of the file, album or folder,
+        and by what is in them, in that order. Not `sure`: only the closest."""
         photos = list(self.lib.photos)
         dated = brain.by_date(text, photos)
         if dated is not None:
-            done(dated)
+            done(dated, True)
             return
         want = text.lower().strip()
         named = [p for p in photos if len(want) > 2 and want in os.path.basename(p.path).lower()]
@@ -219,7 +231,7 @@ class Gallery(QObject):
                     named += members
         named = list(dict.fromkeys(named))
         if not self.can_search:
-            done(named)
+            done(named, True)
             return
 
         def numbers(said):
@@ -239,10 +251,11 @@ class Gallery(QObject):
             if all(rows):
                 if len(rows) > 3:
                     self._neutral = rows[3:]
-                inside = self.index.find(photos, brain.meaning(rows[:3], self._neutral))
+                inside, close = self.index.find(photos, brain.meaning(rows[:3], self._neutral))
             else:
-                inside = []
-            done(list(dict.fromkeys(named + inside)))
+                inside, close = [], []
+            found = list(dict.fromkeys(named + inside))
+            done(found or close, bool(found) or not close)
         for words in said:
             # words typed over since are not worth the trouble
             self.brain.ask("T", lambda w=words: numbers(w), self.here(got), brain.Brain.URGENT, lambda: query == self.query)

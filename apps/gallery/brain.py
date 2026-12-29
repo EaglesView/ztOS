@@ -269,19 +269,23 @@ class Index:
                 del self.rows[k]
             self.unsaved += len(gone)
 
-    def find(self, photos: list, words: bytes, least: float = 0.03, near: float = 0.035) -> list:
-        """The photos the words (from meaning()) fit, best first. `least`: how much
+    def find(self, photos: list, words: bytes, least: float = 0.03, near: float = 0.035) -> tuple:
+        """The photos the words (from meaning()) fit, best first; and when there are
+        none, the few that come closest (it ranks well even where it is not sure:
+        "man", "selfie"), to be shown as no more than that. `least`: how much
         better they must fit than words that say nothing; `near`: how far behind
         the best one still counts. Measured on 100 captioned photos: 30 of 34
         words found something right, 83 % of what was found was right, 69 % of
         what there was was found, and of 20 things in none of them 2 found one."""
         known = [p for p in photos if len(self.rows.get(p.key, b"")) == len(words)]
         if not known:
-            return []
+            return [], []
         scores = pixels.likeness(b"".join(self.rows[p.key] for p in known), len(words) // 4, words)
         best = max(scores)
-        out = [(s, p) for s, p in zip(scores, known) if s >= max(least, best - near)]
-        return [p for s, p in sorted(out, key=lambda x: x[0], reverse=True)]
+        order = sorted(zip(scores, known), key=lambda x: x[0], reverse=True)
+        if best >= least:
+            return [p for s, p in order if s >= max(least, best - near)], []
+        return [], [p for s, p in order[:6] if s > 0 and s >= best - 0.012]
 
 
 # ---- words that are not about what is in it: when, and where it is kept -----------------

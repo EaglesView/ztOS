@@ -4,9 +4,10 @@ import ctypes as c
 import math
 
 from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QImage, QPainter
 
 SIDE = 320
+_MET = (QPainter.CompositionMode_DestinationIn, QPainter.CompositionMode_SourceOver)     # see library._MET
 _lib = None
 
 
@@ -49,7 +50,6 @@ def rgb(image: QImage, side: int) -> bytes:
     if image.hasAlphaChannel():
         flat = QImage(image.size(), QImage.Format_RGB32)
         flat.fill(Qt.white)
-        from PySide6.QtGui import QPainter
         p = QPainter(flat)
         p.drawImage(0, 0, image)
         p.end()
@@ -76,7 +76,8 @@ def cut_out(image: QImage, mask: bytes, x: float, y: float):
     most = 1600
     if max(rect.width(), rect.height()) > most:
         piece = piece.scaled(most, most, Qt.KeepAspectRatio, Qt.SmoothTransformation).convertToFormat(QImage.Format_ARGB32)
-    small = QImage(keep.raw, SIDE, SIDE, SIDE, QImage.Format_Grayscale8).copy(box[0], box[1], box[2], box[3])
+    kept = keep.raw             # QImage only borrows it: it must live until copied
+    small = QImage(kept, SIDE, SIDE, SIDE, QImage.Format_Grayscale8).copy(box[0], box[1], box[2], box[3])
     alpha = small.scaled(piece.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation).convertToFormat(QImage.Format_Grayscale8)
     w, h = piece.width(), piece.height()
     reach = max(2, round(3.0 * max(w / box[2], h / box[3])))
@@ -87,7 +88,6 @@ def cut_out(image: QImage, mask: bytes, x: float, y: float):
     if piece.hasAlphaChannel() and image.hasAlphaChannel():
         # what had nothing behind it already keeps its own holes
         own = image.copy(rect).scaled(piece.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation).convertToFormat(QImage.Format_Alpha8)
-        from PySide6.QtGui import QPainter
         piece.setAlphaChannel(alpha)
         out = piece.convertToFormat(QImage.Format_ARGB32_Premultiplied)
         p = QPainter(out)

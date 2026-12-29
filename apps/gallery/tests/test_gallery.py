@@ -117,7 +117,8 @@ class SearchTests(Case):
         f = self.home / "i"; x = brain.Index(f); self.put("Pictures/a.png"); self.put("Pictures/b.png"); self.put("Pictures/c.png"); self.look(); a, b, c = self.lib.photos
         v = lambda *n: array.array("f", n).tobytes()
         x.add(a.key, v(1, 0)); x.add(b.key, v(0, 1)); self.assertEqual(x.missing(self.lib.photos), [c]); x.save()
-        y = brain.Index(f); self.assertEqual(y.find(self.lib.photos, v(1, 0)), [a]); self.assertEqual(y.find(self.lib.photos, v(-1, 0)), [])
+        y = brain.Index(f); self.assertEqual(y.find(self.lib.photos, v(1, 0)), ([a], [])); self.assertEqual(y.find(self.lib.photos, v(-1, 0)), ([], []))
+        self.assertEqual(y.find(self.lib.photos, v(.02, 0)), ([], [a]))      # not sure, but the closest
         y.keep_only([b]); self.assertEqual(list(y.rows), [b.key]); f.write_bytes(b"ztgallery1junk"); self.assertEqual(brain.Index(f).rows, {})
     def test_dates(self):
         self.put("Pictures/ztCamera/IMG_261228_145030_0.png"); self.put("Pictures/ztCamera/IMG_251201_145030_0.png"); self.look(); P = self.lib.photos

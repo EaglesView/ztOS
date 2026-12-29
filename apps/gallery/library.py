@@ -13,7 +13,7 @@ import urllib.parse
 from pathlib import Path
 
 from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtGui import QImage, QImageReader
+from PySide6.QtGui import QImage, QImageIOHandler, QImageReader
 
 KINDS = {"jpg", "jpeg", "jfif", "png", "webp", "bmp", "gif", "heic", "heif", "avif", "tif", "tiff"}
 ROLL = ("ztCamera", "Camera", "DCIM")   # the camera's folders, in ~/Pictures (and ~/DCIM)
@@ -255,6 +255,18 @@ class Library:
 
 # ---- pictures from files, and to them ------------------------------------------
 
+# Qt for Python makes its enums as they are first met. Two threads meeting one
+# together crashed the app (on the phone, one start in three): so all of those the
+# decoding threads use are met here, by the one thread that loads this.
+_MET = (*(QImageIOHandler.Transformation(n) for n in range(8)), QImageReader().transformation(), QImageReader().error(),
+        QImage(1, 1, QImage.Format_RGB32).format(), QImage.Format_ARGB32, QImage.Format_ARGB32_Premultiplied,
+        QImage.Format_RGB888, QImage.Format_Alpha8, QImage.Format_Grayscale8, Qt.KeepAspectRatio, Qt.IgnoreAspectRatio,
+        Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation, Qt.white, Qt.transparent)
+
+def on_its_side(reader: QImageReader) -> bool:
+    return bool(reader.transformation().value & 4)
+
+
 def load(path: str, box: QSize = None) -> QImage:
     """The picture the right way up; with `box`, no larger than it needs to be
     to fill the screen (much faster for a JPEG)."""
@@ -268,7 +280,7 @@ def load(path: str, box: QSize = None) -> QImage:
             k = (MOST / (want.width() * want.height())) ** 0.5
             want = QSize(max(1, int(want.width() * k)), max(1, int(want.height() * k)))
         if box is not None:
-            turned = bool(reader.transformation().value & 4)
+            turned = on_its_side(reader)
             fit = size.scaled(box.transposed() if turned else box, Qt.KeepAspectRatio)
             if fit.width() < want.width():
                 want = fit.expandedTo(QSize(1, 1))

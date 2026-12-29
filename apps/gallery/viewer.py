@@ -491,6 +491,8 @@ class Viewer(QWidget):
         c.away.connect(self.put_down)
         c.closer.connect(self.whole)
         g.changed.connect(self.refresh)
+        self._ahead = QTimer(self, singleShot=True, interval=900)
+        self._ahead.timeout.connect(self.ahead)
         self.show_buttons()
 
     @property
@@ -569,6 +571,7 @@ class Viewer(QWidget):
         self.canvas.show_photo(self.base(self.at))
         self._sides()
         self.show_buttons()
+        self._ahead.start()
 
     def turn(self, step: int):
         self.at = max(0, min(len(self.photos) - 1, self.at + step))
@@ -612,6 +615,12 @@ class Viewer(QWidget):
         if not self.canvas.base.isNull() and not self.canvas.choosing:
             self.g.mask(self.photo, self.canvas.base, lambda _: None, self._wanted())
             self.whole()
+
+    def ahead(self):
+        """Plugged in, the outline is found before anyone asks: then lifting is
+        at once. On the battery it is not worth the charge."""
+        if self.app.page is self and not self.canvas.base.isNull() and ztos.battery().get("charging"):
+            self.g.mask(self.photo, self.canvas.base, lambda _: None, self._wanted())
 
     def _wanted(self):
         key = self.photo.key
@@ -667,7 +676,7 @@ class Viewer(QWidget):
         if size.width() * size.height() > library.MOST:
             k = (library.MOST / (size.width() * size.height())) ** 0.5
             size = QSize(max(1, int(size.width() * k)), max(1, int(size.height() * k)))
-        return size.transposed() if reader.transformation().value & 4 else size
+        return size.transposed() if library.on_its_side(reader) else size
 
     def nothing(self, where):
         self.canvas.wait_over()
