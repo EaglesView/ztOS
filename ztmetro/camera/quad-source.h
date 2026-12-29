@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The OnePlus 6's front camera (Sony IMX371), straight from the kernel's camss.
+ * The OnePlus 6's cameras, straight from the kernel's camss: front (Sony IMX371),
+ * main (IMX519) and second (IMX376), which sees the same as the main one, 1.06
+ * times larger, and is no telephoto lens.
  *
- * Its colour filters come in 2x2 blocks (Quad Bayer) while the driver calls the
+ * The front's colour filters come in 2x2 blocks (Quad Bayer) while the driver calls the
  * frame a plain Bayer one: developed as that, it is grey with a lattice of dots.
  * Here each block becomes one pixel, 4656x3448 down to 2328x1724, which is a plain
  * Bayer frame again and has a quarter of the noise power. The GPU does the rest.
  *
- * All numbers were measured on the phone, none are from a vendor's tuning:
+ * The main one is a plain Bayer sensor with three useful ways to send: all of it at
+ * half size (30 a second), all of it in full (11), or its middle in full (22), which
+ * is what zoom uses.
+ *
+ * All numbers were measured on the phone, none are from a vendor's tuning (the front's
+ * here; the rear's in the same way, but for the matrix and the corners):
  * - black 64.2 of 1023, from ladders of exposures at both ends of the gain
- * - analogue gain 1024/(1024-g), at most 1.88
+ * - analogue gain 1024/(1024-g), at most 1.88 (16 for the main one)
  * - white: daylight and warm light lie on a line in log(G/R), log(G/B)
  * - the colour matrix: 15 surfaces of one scene against a calibrated phone's photo,
  *   checked by leaving each out in turn
@@ -25,28 +32,79 @@
 #include <arm_neon.h>
 #endif
 
-#define Q_SW 4656
-#define Q_SH 3496		/* the last rows of it are empty */
-#define Q_W 2328
-#define Q_H 1724
 #define Q_BUFS 4
-#define Q_BLACK 64.2f
-#define Q_LINE 11.53e-6		/* seconds a line: (4656 + 1376) / 523.2 MHz */
-#define Q_LINES 3542		/* the longest exposure at full frame rate */
-#define Q_LINES_DIM 7225	/* and in the dark, 12 frames a second */
-#define Q_FLICKER 722.7		/* 1/120 s: whole periods of 60 Hz light show no bands */
-#define Q_AGAIN_MAX 1.88
 #define Q_MERGE 6		/* frames a photo is made of */
+#define Q_MERGE_FULL 4		/* of the main sensor's full 16 MP: they take 88 ms each */
 #define Q_SHORT 8		/* and one this much darker, for what is too bright in them */
+#define Q_CLOSER 1.7		/* the zoom from which the main sensor sends its middle in full */
+#define Q_WIDER 1.62		/* and below which that middle no longer covers the picture */
+#define Q_ZOOM_MAX 6.0
+
+enum quad_mode { QUAD_FRONT, QUAD_MAIN, QUAD_MAIN_FULL, QUAD_MAIN_CLOSE, QUAD_SECOND };
+
+struct quad_cam {
+	const char *sensor, *lens, *name;	/* entities by how their names begin */
+	int sw, sh;		/* what the sensor sends */
+	bool blocks;		/* Quad Bayer: 2x2 of it to a pixel */
+	bool pdaf;		/* every fourth blue pixel is there for focus, not colour */
+	int mw, mh;		/* pixels of that worth having */
+	int x0, y0, fw, fh;	/* and where they lie in the lens's whole picture */
+	double line;		/* seconds a line */
+	int blank, margin;	/* lines between frames at full rate; exposure ends this much earlier */
+	int lines, lines_dim;	/* the longest exposure at full frame rate, and in the dark */
+	double again_max, again_fast;	/* past the second, frames get longer first */
+	double dim;		/* seconds x gain past which a photo wants the flash */
+	int dgain;		/* what the driver calls a digital gain of 1 */
+	float black;
+	double day[2], warm[2], level;	/* white: log(G/R), log(G/B); level: the matrix's own */
+	double keep;		/* how much of a warm light's colour stays in the picture */
+	float floor, shot;	/* noise of a pixel, in quarters of a step, squared */
+	float noise;		/* of the finished picture, beside the front camera's */
+	float ccm[9];		/* column first */
+};
+
+/* The rear matrix is NOT fitted to a reference yet: plain, moderate, whites stay
+ * white. Its whites are measured: the flash LEDs, and a warm lamp, on paper and white Lego. */
+#define Q_REAR_WHITE { 0.780, 0.630 }, { 0.270, 1.260 }, 1, 0.15
+#define Q_REAR_CCM { 1.75f, -.25f, -.02f, -.62f, 1.50f, -.60f, -.13f, -.25f, 1.62f }
+
+static const struct quad_cam quad_cams[] = {
+	[QUAD_FRONT] = { "imx371", NULL, "front camera (IMX371)", 4656, 3496, true, false,
+		2328, 1724, 0, 0, 2328, 1724,	/* the last rows of it are empty */
+		11.53e-6, 56, 10, 3542, 7225, 1.88, 1.88, 9, 1024, 64.2f,
+		{ 0.8629, 0.5596 }, { 0.3784, 1.1086 }, 1.065, 0.35, 80, 1.4f, 1,
+		{ 2.561f, -0.163f, 0.013f, -1.493f, 1.422f, -0.445f, -0.068f, -0.259f, 1.432f } },
+	[QUAD_MAIN] = { "imx519", "lc898217xc 16", "main camera (IMX519)", 2328, 1748, false, false,
+		2328, 1748, 0, 0, 2328, 1748,
+		13.47e-6, 727, 32, 2443, 4950, 16, 8, 1.6, 256, 64.5f, Q_REAR_WHITE, 15, .15f, 1, Q_REAR_CCM },
+	[QUAD_MAIN_FULL] = { "imx519", "lc898217xc 16", "main camera (IMX519)", 4656, 3496, false, false,
+		4656, 3496, 0, 0, 4656, 3496,
+		24.62e-6, 70, 32, 3534, 4000, 16, 4, 1.6, 256, 64, Q_REAR_WHITE, 40, .5f, 1.6f, Q_REAR_CCM },
+	[QUAD_MAIN_CLOSE] = { "imx519", "lc898217xc 16", "main camera (IMX519), close", 3840, 2160, false, false,
+		3840, 2160, 408, 668, 4656, 3496,
+		21.05e-6, 1, 32, 2129, 3170, 16, 8, 1.6, 256, 64, Q_REAR_WHITE, 40, .5f, 1.6f, Q_REAR_CCM },
+	[QUAD_SECOND] = { "imx376", "lc898217xc 17", "second camera (IMX376)", 2592, 1940, false, true,
+		2592, 1940, 0, 0, 2592, 1940,
+		7.03e-6, 2796, 20, 4716, 11800, 1.88, 1.88, 0.2, 1024, 64, Q_REAR_WHITE, 143, .9f, 1.2f, Q_REAR_CCM },
+};
 
 static struct {
-	int fd, sub;
+	const struct quad_cam *cam;
+	enum quad_mode mode;
+	int w, h, wx, wy;	/* the picture: this much of the frame, from there */
+	double zoom;
+	uint32_t zoom_at;
+	int fd, sub, lens;
+	char lens_path[96];
 	void *map[Q_BUFS];
 	size_t len[Q_BUFS];
 	int nbuf;
-	uint16_t *bin;		/* the newest frame, block sums: 4 x the sensor's scale */
+	uint16_t *bin;		/* the newest frame, at 4 x the sensor's scale */
+	size_t room;
 	uint32_t seq, drawn;
-	int lines, settle;
+	uint32_t got, since;	/* frames since the start, and when the last one or the start was */
+	int tries;
+	int lines, settle, calm;	/* calm: frames since the exposure last had to change */
 	double again, k;	/* k: what the GPU multiplies by */
 	double lum;		/* log-mean green per line and gain */
 	double lift;		/* brighter than usual: a scene that is all one tone */
@@ -54,25 +112,51 @@ static struct {
 	double mean[3], warm;
 	bool warm_set;
 	unsigned tex, mid, out, fbo, small, fbo2;
+	int tw, th;		/* the textures' size */
 	int prog, green, fin;
-} quad = { .fd = -1, .sub = -1, .again = 1, .k = 1, .lines = Q_LINES, .lift = 1, .peak = 1 };
+	struct {
+		enum af_state state;
+		int pos, wait, from, to, step;	/* of the lens; frames to let go by; the sweep */
+		double best, worst, base, x, y;	/* sharpness; the place, 0..1 of the frame */
+		int best_pos, n, off;
+		bool weak;	/* nothing there to focus on */
+	} af;
+} quad = { .cam = quad_cams, .w = 2328, .h = 1724, .zoom = 1, .fd = -1, .sub = -1, .lens = -1,
+	.again = 1, .k = 1, .lines = 3542, .lift = 1, .peak = 1, .af = { .x = .5, .y = .5 } };
+
+/* of the camera in use */
+#define Q_SW (quad.cam->sw)
+#define Q_SH (quad.cam->sh)
+#define Q_W (quad.w)
+#define Q_H (quad.h)
+#define Q_BLACK (quad.cam->black)
+#define Q_LINE (quad.cam->line)
+#define Q_LINES (quad.cam->lines)
+#define Q_LINES_DIM (quad.cam->lines_dim)
+#define Q_FLICKER (1 / 120. / quad.cam->line)	/* whole periods of 60 Hz light show no bands */
+#define Q_AGAIN_MAX (quad.cam->again_max)
 
 /* ---- the kernel's side ---- */
 
-static int quad_node(const struct media_entity_desc *e) {
-	char path[80], line[128], dev[96] = "";
+static bool quad_node_path(const struct media_entity_desc *e, char *to, size_t size) {
+	char path[80], line[128], dev[80] = "";
 	snprintf(path, sizeof(path), "/sys/dev/char/%u:%u/uevent", e->dev.major, e->dev.minor);
 	FILE *f = fopen(path, "r");
 	while (f && fgets(line, sizeof(line), f)) {
-		if (sscanf(line, "DEVNAME=%90s", dev) == 1) {
+		if (sscanf(line, "DEVNAME=%79s", dev) == 1) {
 			break;
 		}
 	}
 	if (f) {
 		fclose(f);
 	}
-	snprintf(path, sizeof(path), "/dev/%s", dev);
-	return dev[0] ? open(path, O_RDWR | O_CLOEXEC | O_NONBLOCK) : -1;
+	snprintf(to, size, "/dev/%s", dev);
+	return dev[0] != 0;
+}
+
+static int quad_node(const struct media_entity_desc *e) {
+	char path[96];
+	return quad_node_path(e, path, sizeof(path)) ? open(path, O_RDWR | O_CLOEXEC | O_NONBLOCK) : -1;
 }
 
 static bool quad_ctl(uint32_t id, int v) {
@@ -82,9 +166,9 @@ static bool quad_ctl(uint32_t id, int v) {
 }
 
 static void quad_expose(int lines, double again) {
-	int g = (int)lrint(1024 - 1024 / again);
+	int g = (int)lrint(1024 - 1024 / fmin(again, Q_AGAIN_MAX));
 	/* the frame grows with the exposure, never the other way round */
-	int blank = lines > Q_LINES ? lines + 10 - Q_SH : 56;
+	int blank = lines > Q_LINES ? lines + quad.cam->margin - Q_SH : quad.cam->blank;
 	if (lines > quad.lines) {
 		quad_ctl(V4L2_CID_VBLANK, blank);
 	}
@@ -92,13 +176,34 @@ static void quad_expose(int lines, double again) {
 	if (lines <= quad.lines) {
 		quad_ctl(V4L2_CID_VBLANK, blank);
 	}
-	quad_ctl(V4L2_CID_ANALOGUE_GAIN, g < 0 ? 0 : g > 480 ? 480 : g);
+	quad_ctl(V4L2_CID_ANALOGUE_GAIN, g < 0 ? 0 : g);
 	quad.lines = lines;
 	quad.again = again;
 	quad.settle = 3;
+	quad.calm = 0;
+}
+
+/* Where the lens goes: low is near. The driver leaves out a value it was given last,
+ * even over a power cut, hence the step beside it. */
+static void quad_lens(int pos) {
+	quad.af.pos = pos;
+	if (quad.lens >= 0) {
+		struct v4l2_ext_control c = { .id = V4L2_CID_FOCUS_ABSOLUTE };
+		struct v4l2_ext_controls cs = { .which = V4L2_CTRL_WHICH_CUR_VAL, .count = 1, .controls = &c };
+		for (int i = 1; i >= 0; i--) {
+			c.value = pos + i;
+			ioctl(quad.lens, VIDIOC_S_EXT_CTRLS, &cs);
+		}
+	}
 }
 
 static void quad_close(void) {
+	/* The lens first: with its motor powered, half of the main sensor's starts give no
+	 * frame. (Its driver keeps the power a second longer; a udev rule makes that 0.) */
+	if (quad.lens >= 0) {
+		close(quad.lens);
+		quad.lens = -1;
+	}
 	if (quad.fd >= 0) {
 		int type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 		ioctl(quad.fd, VIDIOC_STREAMOFF, &type);
@@ -124,7 +229,7 @@ static bool quad_queue(unsigned i) {
 /* sensor -> csiphy -> csid0 -> vfe0's first raw output -> its video node */
 static bool quad_route(int media) {
 	enum { SENSOR, PHY, CSID, RDI, VIDEO, N };
-	static const char *const names[N] = { "imx371", "msm_csiphy", "msm_csid0", "msm_vfe0_rdi0", "msm_vfe0_video0" };
+	const char *const names[N] = { quad.cam->sensor, "msm_csiphy", "msm_csid0", "msm_vfe0_rdi0", "msm_vfe0_video0" };
 	struct media_entity_desc e, at[N];
 	bool have[N] = { false };
 	uint32_t phy = 0;
@@ -147,6 +252,9 @@ static bool quad_route(int media) {
 					ioctl(media, MEDIA_IOC_SETUP_LINK, &links[i]);
 				}
 			}
+		}
+		if (quad.cam->lens && !strncmp(e.name, quad.cam->lens, strlen(quad.cam->lens))) {
+			quad_node_path(&e, quad.lens_path, sizeof(quad.lens_path));
 		}
 		for (int i = 0; i < N; i++) {
 			if (i != PHY && !strncmp(e.name, names[i], i == SENSOR ? 6 : 32)) {
@@ -188,8 +296,35 @@ static bool quad_route(int media) {
 	return quad.fd >= 0;
 }
 
-static bool quad_open(void) {
+/* What of the frame the zoom leaves. Steps of four keep the colours in place. */
+static void quad_window(void) {
+	const struct quad_cam *c = quad.cam;
+	int w = (int)(c->fw / quad.zoom) / 16 * 16;
+	w = w > c->mw ? c->mw / 8 * 8 : w;
+	int h = (int)((double)w * c->fh / c->fw) / 4 * 4;
+	if (h > c->mh) {
+		h = c->mh;
+		w = (int)((double)h * c->fw / c->fh) / 16 * 16;
+	}
+	if (w != quad.w || h != quad.h) {
+		quad.af.n = 0;		/* sharpness is of another picture now */
+	}
+	quad.w = w;
+	quad.h = h;
+	quad.wx = (c->mw - w) / 2 / 4 * 4;
+	quad.wy = (c->mh - h) / 2 / 4 * 4;
+}
+
+static void quad_plan(int *lines, double *again, double *k);
+
+/* keep: another way to read the same sensor, so light, white and focus stay */
+static bool quad_open(enum quad_mode mode, bool keep) {
 	quad_close();
+	double line = Q_LINE;
+	quad.mode = mode;
+	quad.cam = &quad_cams[mode];
+	quad.lens_path[0] = 0;
+	quad_window();
 	int media = -1;
 	for (int i = 0; i < 8 && media < 0; i++) {
 		char path[24];
@@ -229,8 +364,11 @@ static bool quad_open(void) {
 		quad.nbuf++;
 		ok = quad_queue(i);
 	}
-	if (!quad.bin) {
-		quad.bin = malloc(Q_W * Q_H * sizeof(uint16_t));
+	size_t room = (size_t)quad.cam->mw * quad.cam->mh * sizeof(uint16_t);
+	if (quad.room < room) {
+		free(quad.bin);
+		quad.bin = calloc(1, room);
+		quad.room = quad.bin ? room : 0;
 	}
 	int type = f.type;
 	ok = ok && quad.bin;
@@ -238,19 +376,38 @@ static bool quad_open(void) {
 		quad_ctl(V4L2_CID_HFLIP, 0);
 		quad_ctl(V4L2_CID_VFLIP, 0);
 		quad_ctl(V4L2_CID_WIDE_DYNAMIC_RANGE, 0);
-		quad_ctl(V4L2_CID_DIGITAL_GAIN, 1024);
-		quad_expose((int)(Q_FLICKER * 4), 1);
+		quad_ctl(V4L2_CID_DIGITAL_GAIN, quad.cam->dgain);
+		quad.lines = 0;
+		if (keep && quad.lum > 0) {
+			int lines;
+			double again;
+			quad.lum *= Q_LINE / line;
+			quad_plan(&lines, &again, &quad.k);
+			quad_expose(lines, again);
+		} else {
+			quad_expose((int)(Q_FLICKER * 2), 1);
+		}
 		ok = ioctl(quad.fd, VIDIOC_STREAMON, &type) == 0;
 	}
 	if (!ok) {
-		fprintf(stderr, "ztcamera: front camera: %s\n", strerror(errno));
+		fprintf(stderr, "ztcamera: %s: %s\n", quad.cam->name, strerror(errno));
 		quad_close();
 		return false;
 	}
-	quad.seq = quad.drawn = 0;
-	quad.lum = 0;
-	quad.lift = quad.peak = 1;
-	quad.warm_set = false;
+	quad.got = 0;
+	quad.since = zmc_now_ms();
+	if (!keep) {
+		quad.seq = quad.drawn = 0;
+		quad.tries = 0;
+		quad.lum = 0;
+		quad.lift = quad.peak = 1;
+		quad.warm_set = false;
+		quad.af.state = quad.cam->lens ? AF_WAIT_AE : AF_IDLE;
+		quad.af.x = quad.af.y = 0.5;
+		quad.af.pos = 540;
+		quad.af.n = quad.af.wait = 0;
+	}
+	quad.drawn = quad.seq;	/* what is on the screen stays until there is a new frame */
 	return true;
 }
 
@@ -261,9 +418,11 @@ static bool quad_open(void) {
 static void quad_bin_rows(const uint8_t *in, size_t stride, uint16_t *out, int y0, int y1) {
 	/* the camera's memory is slow to read in small steps: a row at a time first */
 	uint8_t line[2][Q_SW * 5 / 4 + 16];
+	const int wide = Q_W * 5 / 2;
+	in += (size_t)quad.wy * 2 * stride + (size_t)quad.wx / 2 * 5;
 	for (int y = y0; y < y1; y++) {
-		memcpy(line[0], in + (size_t)y * 2 * stride, Q_SW * 5 / 4);
-		memcpy(line[1], in + ((size_t)y * 2 + 1) * stride, Q_SW * 5 / 4);
+		memcpy(line[0], in + (size_t)y * 2 * stride, (size_t)wide);
+		memcpy(line[1], in + ((size_t)y * 2 + 1) * stride, (size_t)wide);
 		const uint8_t *a = line[0], *b = line[1];
 		uint16_t *o = out + (size_t)y * Q_W;
 		int x = 0;
@@ -281,6 +440,41 @@ static void quad_bin_rows(const uint8_t *in, size_t stride, uint16_t *out, int y
 		for (; x < Q_W; x += 2, a += 5, b += 5) {
 			o[x] = (uint16_t)((a[0] + a[1] + b[0] + b[1]) * 4 + 8);
 			o[x + 1] = (uint16_t)((a[2] + a[3] + b[2] + b[3]) * 4 + 8);
+		}
+	}
+}
+
+/* A plain Bayer frame, to the same scale: four times the sensor's numbers. */
+static void quad_plain_rows(const uint8_t *in, size_t stride, uint16_t *out, int y0, int y1) {
+	uint8_t line[Q_SW * 5 / 4 + 16];
+	const int w = Q_W;
+	in += (size_t)quad.wy * stride + (size_t)quad.wx / 4 * 5;
+	for (int y = y0; y < y1; y++) {
+		memcpy(line, in + (size_t)y * stride, (size_t)w * 5 / 4);
+		const uint8_t *a = line;
+		uint16_t *o = out + (size_t)y * w;
+		int x = 0;
+#ifdef __ARM_NEON
+		static const uint8_t high[8] = { 0, 1, 2, 3, 5, 6, 7, 8 }, low[8] = { 4, 4, 4, 4, 9, 9, 9, 9 };
+		static const int8_t down[8] = { 0, -2, -4, -6, 0, -2, -4, -6 };
+		uint8x8_t th = vld1_u8(high), tl = vld1_u8(low), three = vdup_n_u8(3);
+		int8x8_t sh = vld1_s8(down);
+		for (; x + 8 <= w; x += 8, a += 10) {
+			uint8x16_t v = vld1q_u8(a);
+			uint8x8_t l = vand_u8(vshl_u8(vqtbl1_u8(v, tl), sh), three);
+			vst1q_u16(o + x, vorrq_u16(vshll_n_u8(vqtbl1_u8(v, th), 4), vshll_n_u8(l, 2)));
+		}
+#endif
+		for (; x < w; x += 4, a += 5) {
+			for (int i = 0; i < 4; i++) {
+				o[x + i] = (uint16_t)(a[i] << 4 | (a[4] >> 2 * i & 3) << 2);
+			}
+		}
+		if (quad.cam->pdaf && (y & 3) == 1) {
+			o[1] = o[3];
+			for (x = 5; x + 2 < w; x += 4) {
+				o[x] = (uint16_t)((o[x - 2] + o[x + 2]) / 2);
+			}
 		}
 	}
 }
@@ -311,17 +505,25 @@ static bool quad_take(uint16_t *to, int wait) {
 	if (got < 0) {
 		return false;
 	}
-	quad_bin_rows(quad.map[got], src.stride, to, 0, Q_H);
+	(quad.cam->blocks ? quad_bin_rows : quad_plain_rows)(quad.map[got], src.stride, to, 0, Q_H);
 	quad_queue((unsigned)got);
+	quad.since = zmc_now_ms();
+	quad.tries = 0;
+	if (!quad.got++ && quad.lens_path[0]) {
+		quad.lens = open(quad.lens_path, O_RDWR | O_CLOEXEC);
+		quad_lens(quad.af.pos);
+	} else if (quad.got <= 3) {
+		quad_lens(quad.af.pos);		/* just powered, it may not have listened */
+	}
 	return true;
 }
 
 /* ---- exposure and white, from cells over the whole frame ---- */
 
-#define Q_DAY_R 0.8629		/* log(2.37), log(1.75): white in daylight */
-#define Q_DAY_B 0.5596
-#define Q_WARM_R 0.3784		/* log(1.46), log(3.03): and in warm light */
-#define Q_WARM_B 1.1086
+#define Q_DAY_R (quad.cam->day[0])	/* white in daylight */
+#define Q_DAY_B (quad.cam->day[1])
+#define Q_WARM_R (quad.cam->warm[0])	/* and in warm light */
+#define Q_WARM_B (quad.cam->warm[1])
 
 static void quad_plan(int *lines, double *again, double *k) {
 	static const double shutter[10] = { 0, 4, 1, 1 / 4., 1 / 15., 1 / 30., 1 / 125., 1 / 500., 1 / 2000., 1 / 8000. };
@@ -336,8 +538,8 @@ static void quad_plan(int *lines, double *again, double *k) {
 		g = 1;
 	} else {
 		l = fmin(need / 1.3, Q_LINES);
-		if (need / 1.3 > Q_LINES * Q_AGAIN_MAX) {
-			l = fmin(need / 1.3 / Q_AGAIN_MAX, Q_LINES_DIM);
+		if (need / 1.3 > Q_LINES * quad.cam->again_fast) {
+			l = fmin(need / 1.3 / quad.cam->again_fast, Q_LINES_DIM);
 		}
 		if (l >= Q_FLICKER) {
 			l = floor(l / Q_FLICKER) * Q_FLICKER;
@@ -369,7 +571,7 @@ static int quad_up(const void *a, const void *b) {
 }
 
 static void quad_stats(const uint16_t *f) {
-	static float cell[(Q_W / 32) * (Q_H / 32)], tops[(Q_W / 32) * (Q_H / 32)];
+	static float cell[4656 / 32 * (3496 / 32)], tops[4656 / 32 * (3496 / 32)];
 	int cells = 0;
 	double logs = 0, n = 0, sum[3] = { 0, 0, 0 }, wt = 0, wa = 0, all = 0;
 	double dr = Q_WARM_R - Q_DAY_R, db = Q_WARM_B - Q_DAY_B, len = hypot(dr, db);
@@ -413,11 +615,12 @@ static void quad_stats(const uint16_t *f) {
 		}
 	}
 	for (int i = 0; i < 3; i++) {
-		quad.mean[i] = fmax(0, sum[i] / (Q_W / 32 * (Q_H / 32 - 1)));
+		quad.mean[i] = fmax(0, sum[i] / fmax(1, cells));
 	}
 	double warm = fmin(1.4, fmax(0, wa / (wt + 0.02 * all + 1e-6)));
 	quad.warm += (warm - quad.warm) * (quad.warm_set ? 0.15 : 1);
 	quad.warm_set = true;
+	bool focusing = quad.af.state == AF_SWEEP || quad.af.state == AF_REFINE;
 	if (quad.settle > 0) {		/* frames from before the last change */
 		quad.settle--;
 		return;
@@ -427,31 +630,188 @@ static void quad_stats(const uint16_t *f) {
 	quad.lift += (quad_lift(cell[cells * 9 / 10], exp(logs / n)) - quad.lift) * 0.25;
 	quad.peak += (fmin(1, fmax(0.02, tops[cells * 99 / 100])) - quad.peak) * 0.5;
 	double lum = exp(logs / n) / (quad.lines * quad.again);
-	quad.lum = quad.lum > 0 ? exp(log(quad.lum) * 0.5 + log(lum) * 0.5) : lum;
+	/* a lamp switched on is not something to get used to slowly */
+	quad.lum = quad.lum > 0 && fabs(log(quad.lum / lum)) < 0.7 ? sqrt(quad.lum * lum) : lum;
 	int lines;
 	double again, k;
 	quad_plan(&lines, &again, &k);
-	if (fabs(lines - quad.lines) > quad.lines * 0.06 || fabs(again - quad.again) > 0.06) {
+	quad.calm++;
+	if (!focusing && (fabs(lines - quad.lines) > quad.lines * 0.06 ||
+			fabs(again - quad.again) > 0.06 * fmax(1, quad.again / 2))) {
 		quad_expose(lines, again);
 	}
 	quad.k += (k - quad.k) * 0.5;
 }
 
-/* What red and blue are multiplied by. A third of a warm light's colour is left in
+/* What red and blue are multiplied by. Some of a warm light's colour is left in
  * the picture: more than that and a white wall under a lamp is brown. */
 static void quad_white(double *r, double *b) {
 	static const double preset[5] = { 0, -0.12, 0, 0.45, 1.2 };
-	double t = ui.ctl[0] ? preset[ui.ctl[0]] : quad.warm * 0.35;
-	*r = exp(Q_DAY_R + (Q_WARM_R - Q_DAY_R) * t) / 1.065;
-	*b = exp(Q_DAY_B + (Q_WARM_B - Q_DAY_B) * t) / 1.065;
+	double t = ui.ctl[0] ? preset[ui.ctl[0]] : quad.warm * quad.cam->keep;
+	*r = exp(Q_DAY_R + (Q_WARM_R - Q_DAY_R) * t) / quad.cam->level;
+	*b = exp(Q_DAY_B + (Q_WARM_B - Q_DAY_B) * t) / quad.cam->level;
+}
+
+/* ---- focus: the lens goes where the picture is sharpest ---- */
+
+#define AF_FAR 720		/* past the farthest thing in the room; 900 on is all blur */
+#define AF_NEAR 40
+#define AF_COARSE 60
+#define AF_CLOSE 15
+
+/* How much green changes over a few pixels round the place, without its noise and
+ * whatever the light. */
+static double quad_sharp(const uint16_t *f) {
+	int size = (quad.w < quad.h ? quad.w : quad.h) / 4, far = quad.cam->mw > 3000 ? 8 : 4;
+	int cx = (int)(quad.af.x * quad.w), cy = (int)(quad.af.y * quad.h);
+	int x0 = cx - size / 2, y0 = cy - size / 2;
+	x0 = (x0 < 0 ? 0 : x0 > quad.w - size - far ? quad.w - size - far : x0) & ~1;
+	y0 = (y0 < 0 ? 0 : y0 > quad.h - size ? quad.h - size : y0) & ~1;
+	double diff = 0, sum = 0, n = 0;
+	for (int y = y0; y + 1 < y0 + size; y += 4) {
+		const uint16_t *a = f + (size_t)y * quad.w, *b = a + quad.w;
+		int64_t row = 0, all = 0;
+		for (int x = x0; x + 1 < x0 + size; x += 2) {
+			int g = a[x + 1] + b[x], d = g - a[x + 1 + far] - b[x + far];
+			row += (int64_t)d * d;
+			all += g;
+		}
+		diff += (double)row;
+		sum += (double)all;
+		n += size / 2;
+	}
+	double mean = fmax(sum / n / 2 - 4 * Q_BLACK, 4);
+	double noise = 4 * (quad.cam->floor + quad.cam->shot * mean) * quad.again;
+	return fmax(diff / n - noise, noise * 0.1) / (mean * mean);
+}
+
+static bool quad_focus_busy(void) {
+	return quad.af.state == AF_WAIT_AE || quad.af.state == AF_SWEEP || quad.af.state == AF_REFINE;
+}
+
+static void quad_focus_start(double x, double y) {
+	quad.af.x = x;
+	quad.af.y = y;
+	quad.af.n = 0;
+	quad.af.state = quad.cam->lens ? AF_WAIT_AE : AF_IDLE;
+}
+
+static void quad_sweep(enum af_state state, int from, int to, int step) {
+	quad.af.state = state;
+	quad.af.from = from;
+	quad.af.to = to;
+	quad.af.step = step;
+	quad.af.wait = 3;	/* the first move is the longest */
+	quad_lens(from);
+}
+
+/* once a frame */
+static void quad_focus(const uint16_t *f) {
+	static const int fixed[4] = { 0, 150, 540, 650 };	/* the dial's */
+	if (!quad.cam->lens) {
+		return;
+	}
+	if (ui.ctl[1]) {
+		quad.af.state = AF_IDLE;
+		if (quad.af.pos != fixed[ui.ctl[1]]) {
+			quad_lens(fixed[ui.ctl[1]]);
+		}
+		return;
+	}
+	double s;
+	switch (quad.af.state) {
+	case AF_IDLE:		/* the dial is back at auto */
+		quad_focus_start(0.5, 0.5);
+		break;
+	case AF_WAIT_AE:
+		if (quad.calm >= 2 || ++quad.af.n > 40) {
+			quad.af.best = 0;
+			quad.af.worst = 1e9;
+			quad_sweep(AF_SWEEP, AF_FAR, AF_NEAR, -AF_COARSE);
+		}
+		break;
+	case AF_SWEEP:
+	case AF_REFINE:
+		if (--quad.af.wait > 0) {
+			break;
+		}
+		s = quad_sharp(f);
+		if (s > quad.af.best) {
+			quad.af.best = s;
+			quad.af.best_pos = quad.af.pos;
+		}
+		quad.af.worst = fmin(quad.af.worst, s);
+		int next = quad.af.pos + quad.af.step;
+		/* well past a clear top there is no need to go on */
+		bool past = quad.af.state == AF_SWEEP && quad.af.best > 4 * quad.af.worst && s < 0.3 * quad.af.best &&
+			quad.af.best_pos - quad.af.pos >= 3 * AF_COARSE;
+		if (!past && (quad.af.step < 0 ? next >= quad.af.to : next <= quad.af.to)) {
+			quad_lens(next);
+			quad.af.wait = 2;
+		} else if (quad.af.state == AF_SWEEP) {
+			quad.af.weak = quad.af.best < 1.3 * quad.af.worst;
+			if (quad.af.weak) {
+				quad_lens(fixed[2]);
+				quad.af.state = AF_HOLD;
+				quad.af.n = quad.af.off = 0;
+			} else {
+				int at = quad.af.best_pos;
+				quad.af.best = 0;	/* anew: the light may have moved on since */
+				quad_sweep(AF_REFINE, at - 3 * AF_CLOSE, at + 3 * AF_CLOSE, AF_CLOSE);
+			}
+		} else {
+			quad_lens(quad.af.best_pos);
+			quad.af.state = AF_HOLD;
+			quad.af.n = quad.af.off = 0;
+		}
+		break;
+	case AF_HOLD:
+		s = quad_sharp(f);
+		if (quad.settle > 0 || ++quad.af.n < 4) {
+			quad.af.base = s;
+			break;
+		}
+		if (quad.af.n < 12) {
+			quad.af.base += (s - quad.af.base) * 0.3;
+			break;
+		}
+		/* something else is there now */
+		quad.af.off = s < 0.45 * quad.af.base || s > 2.5 * quad.af.base ? quad.af.off + 1 : 0;
+		if (quad.af.off > 12) {
+			quad_focus_start(0.5, 0.5);
+		}
+		break;
+	}
 }
 
 static bool quad_poll(void) {
-	if (quad.fd < 0 || !quad_take(quad.bin, 0)) {
+	if (quad.fd < 0) {
+		return false;
+	}
+	/* the way to read the main sensor that suits the zoom, once the finger rests */
+	uint32_t now = zmc_now_ms();
+	if (quad.got && quad.mode == QUAD_MAIN && quad.zoom >= Q_CLOSER && now - quad.zoom_at > 250) {
+		quad_open(QUAD_MAIN_CLOSE, true);
+	} else if (quad.got && quad.mode == QUAD_MAIN_CLOSE && quad.zoom < Q_WIDER) {
+		quad_open(QUAD_MAIN, true);
+	}
+	quad_window();
+	if (!quad_take(quad.bin, 0)) {
+		/* a start that gives nothing, or a stream that stopped */
+		uint32_t late = quad.got ? 1500 : 400;
+		if (zmc_now_ms() - quad.since > late && quad.tries < 10) {
+			int tries = quad.tries + 1;
+			quad_open(quad.mode, quad.seq > 0);
+			quad.tries = tries;
+			if (tries == 10) {
+				note("the camera gives no picture");
+			}
+		}
 		return false;
 	}
 	quad.seq++;
 	quad_stats(quad.bin);
+	quad_focus(quad.bin);
 	return true;
 }
 
@@ -487,7 +847,7 @@ static bool quad_gl(void) {
 	/* Then red and blue by their difference from green; light, white, colour, tone */
 	static const char fs[] =
 		"precision highp float; varying vec2 uv; uniform sampler2D bayer;"
-		"uniform vec2 size; uniform vec3 gain; uniform vec3 haze; uniform mat3 ccm; uniform float range; uniform float white;"
+		"uniform vec2 size; uniform vec3 gain; uniform vec3 haze; uniform mat3 ccm; uniform float range; uniform float white; uniform vec4 part;"
 		"vec2 at(float x,float y){ vec4 t=texture2D(bayer,uv+vec2(x,y)/size)*255.;"
 		" return vec2(t.r*256.+t.g,t.b*256.+t.a)/62913.6*range; }"
 		/* by difference from green, but no further than the neighbours of that colour go:
@@ -505,7 +865,7 @@ static bool quad_gl(void) {
 		"  float h=two(g,at(-1.,0.),at(1.,0.)),u=two(g,at(0.,-1.),at(0.,1.));"
 		"  v=p.y<.5?vec3(h,g,u):vec3(u,g,h);"
 		" }"
-		" vec2 q=uv-.5; float r2=dot(q,q)*1.05;"
+		" vec2 q=uv*part.xy+part.zw-.5; float r2=dot(q,q)*1.05;"
 		" v=(v-haze)*(1.+r2*(1.+r2));"
 		/* where green is at the sensor's end the others are not, and it would be pink */
 		" v*=gain; v=mix(v,vec3(max(v.g,max(v.r,v.b))),smoothstep(.86,.97,(g-.067)/range));"
@@ -555,19 +915,23 @@ static bool quad_gl(void) {
 	quad.small = t[2];
 	quad.fbo = b[0];
 	quad.fbo2 = b[1];
-	GLint held;
-	glGetIntegerv(GL_TEXTURE_BINDING_2D, &held);
-	glBindTexture(GL_TEXTURE_2D, quad.tex);
-	raw_tex_params(GL_NEAREST);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, Q_W, Q_H, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, NULL);
-	glBindTexture(GL_TEXTURE_2D, quad.out);
-	raw_tex_params(GL_LINEAR);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, Q_W, Q_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-	glBindTexture(GL_TEXTURE_2D, quad.mid);
-	raw_tex_params(GL_NEAREST);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, Q_W, Q_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-	glBindTexture(GL_TEXTURE_2D, (GLuint)held);
 	return true;
+}
+
+/* textures of the picture's size, which the zoom changes */
+static void quad_room(void) {
+	if (quad.tw == Q_W && quad.th == Q_H) {
+		return;
+	}
+	quad.tw = Q_W;
+	quad.th = Q_H;
+	const struct { unsigned tex; GLenum filter, format; } t[3] = { { quad.tex, GL_NEAREST, GL_LUMINANCE_ALPHA },
+		{ quad.mid, GL_NEAREST, GL_RGBA }, { quad.out, GL_LINEAR, GL_RGBA } };
+	for (int i = 0; i < 3; i++) {
+		glBindTexture(GL_TEXTURE_2D, t[i].tex);
+		raw_tex_params(t[i].filter);
+		glTexImage2D(GL_TEXTURE_2D, 0, (GLint)t[i].format, Q_W, Q_H, 0, t[i].format, GL_UNSIGNED_BYTE, NULL);
+	}
 }
 
 static void quad_quad(const float q[16]) {
@@ -606,6 +970,7 @@ static void quad_release(const struct quad_held *h) {
 /* f (scale times the sensor's numbers, up to range times its end) into quad.out;
  * peak is what becomes white */
 static void quad_develop(const uint16_t *f, float scale, float range, double peak) {
+	quad_room();
 	glBindTexture(GL_TEXTURE_2D, quad.tex);
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
 	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, Q_W, Q_H, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, f);
@@ -631,8 +996,10 @@ static void quad_develop(const uint16_t *f, float scale, float range, double pea
 	/* black, and the light the lens scatters over the whole frame */
 	glUniform3f(glGetUniformLocation(quad.prog, "haze"), (Q_BLACK + 0.025f * (float)quad.mean[0]) / 959,
 		(Q_BLACK + 0.025f * (float)quad.mean[1]) / 959, (Q_BLACK + 0.025f * (float)quad.mean[2]) / 959);
-	static const float ccm[9] = { 2.561f, -0.163f, 0.013f, -1.493f, 1.422f, -0.445f, -0.068f, -0.259f, 1.432f };
-	glUniformMatrix3fv(glGetUniformLocation(quad.prog, "ccm"), 1, GL_FALSE, ccm);	/* column first */
+	glUniformMatrix3fv(glGetUniformLocation(quad.prog, "ccm"), 1, GL_FALSE, quad.cam->ccm);
+	const float fw = (float)quad.cam->fw, fh = (float)quad.cam->fh;
+	glUniform4f(glGetUniformLocation(quad.prog, "part"), Q_W / fw, Q_H / fh,
+		(quad.cam->x0 + quad.wx) / fw, (quad.cam->y0 + quad.wy) / fh);
 	quad_quad(q);
 }
 
@@ -641,13 +1008,31 @@ static void quad_finish(int frames) {
 	glBindTexture(GL_TEXTURE_2D, quad.out);
 	glUniform2f(glGetUniformLocation(quad.fin, "step1"), 1.f / Q_W, 1.f / Q_H);
 	/* of the finished picture: with the gain, less with more frames */
-	double noise = 0.02 * sqrt(quad.k * quad.again / frames);
+	double noise = 0.02 * quad.cam->noise * sqrt(quad.k * quad.again / frames);
 	glUniform1f(glGetUniformLocation(quad.fin, "noise"), (float)fmin(0.09, fmax(0.008, noise)));
 	glUniform1f(glGetUniformLocation(quad.fin, "sharp"), frames > 1 ? 0.7f : 0.5f);
 }
 
-/* The viewfinder: all of what a photo takes in, upright, and as a mirror shows it.
- * (The sensor lies on its side, the end of its rows up.) */
+/* How high the picture is on the screen, and how wide, 1 being all of it */
+static void quad_extent(double *x, double *y) {
+	double tall = (double)zmc.width * Q_W / Q_H / zmc.height;
+	*y = fmin(1, tall);
+	*x = fmin(1, 1 / tall);
+}
+
+/* A place on the screen, in points, to one in the frame, 0..1; false outside it. */
+static bool quad_place(double px, double py, double *fx, double *fy) {
+	double x, y;
+	quad_extent(&x, &y);
+	double u = (px / zmc.width - 0.5) / x + 0.5, v = (py / zmc.height - 0.5) / y + 0.5;
+	*fx = v;
+	*fy = 1 - u;
+	return u >= 0 && u <= 1 && v >= 0 && v <= 1;
+}
+
+/* The viewfinder: all of what a photo takes in, upright; the front's as a mirror
+ * shows it. (The sensors lie on their sides: the end of the front's rows is up, the
+ * start of the rear ones'.) */
 static void quad_draw(void) {
 	if (!quad.seq || !quad_gl()) {
 		return;
@@ -671,9 +1056,10 @@ static void quad_draw(void) {
 	glClearColor(0, 0, 0, 1);
 	glClear(GL_COLOR_BUFFER_BIT);
 	glClearColor(was[0], was[1], was[2], was[3]);
-	double tall = (double)zmc.width * Q_W / Q_H / zmc.height;
-	float y = (float)fmin(1, tall), x = (float)fmin(1, 1 / tall);
-	const float q[16] = { -x, y, 1, 1, x, y, 1, 0, -x, -y, 0, 1, x, -y, 0, 0 };
+	double ex, ey;
+	quad_extent(&ex, &ey);
+	const float x = (float)ex, y = (float)ey, top = quad.mode == QUAD_FRONT ? 1 : 0;
+	const float q[16] = { -x, y, top, 1, x, y, top, 0, -x, -y, 1 - top, 1, x, -y, 1 - top, 0 };
 	quad_quad(q);
 	quad_release(&h);
 }
@@ -697,7 +1083,8 @@ static bool quad_read(cairo_surface_t *sf, int frames) {
 	glViewport(0, 0, w, h);
 	quad_finish(frames);
 	/* the first row read back is the picture's top */
-	static const float q[16] = { -1, -1, 1, 0, 1, -1, 1, 1, -1, 1, 0, 0, 1, 1, 0, 1 };
+	const float top = quad.mode == QUAD_FRONT ? 1 : 0;
+	const float q[16] = { -1, -1, top, 1 - top, 1, -1, top, top, -1, 1, 1 - top, 1 - top, 1, 1, 1 - top, top };
 	quad_quad(q);
 	cairo_surface_flush(sf);
 	glPixelStorei(GL_PACK_ALIGNMENT, 4);
@@ -738,7 +1125,7 @@ static double quad_cost(const uint16_t *a, const uint16_t *b, int x, int y, int 
 static void quad_align(const uint16_t *ref, const uint16_t *f, int *gx, int *gy) {
 	*gx = *gy = 0;
 	double best = quad_cost(ref, f, 0, 0, Q_W, 16, 0, 0) * 0.98;
-	for (int reach = 32, step = 8; step >= 2; reach = step, step /= 2) {
+	for (int reach = quad.cam->mw > 3000 ? 64 : 32, step = 8; step >= 2; reach = step, step /= 2) {
 		int cx = *gx, cy = *gy;
 		for (int dy = -reach; dy <= reach; dy += step) {
 			for (int dx = -reach; dx <= reach; dx += step) {
@@ -753,11 +1140,23 @@ static void quad_align(const uint16_t *ref, const uint16_t *f, int *gx, int *gy)
 	}
 }
 
-/* f onto ref: sum and weight gain what fits */
-static void quad_merge(const uint16_t *ref, const uint16_t *f, float *sum, float *weight, double again) {
-	int gx, gy;
-	quad_align(ref, f, &gx, &gy);
-	for (int ty = 0; ty < Q_H; ty += Q_TILE) {
+struct quad_part {
+	const uint16_t *ref, *f;
+	float *sum, *weight;
+	double again;
+	int gx, gy, first;
+};
+
+#define Q_THREADS 4
+
+/* every Q_THREADS'th row of tiles, from the first */
+static void *quad_merge_part(void *data) {
+	const struct quad_part *part = data;
+	const uint16_t *ref = part->ref, *f = part->f;
+	float *sum = part->sum, *weight = part->weight;
+	const float again = (float)part->again;
+	const int gx = part->gx, gy = part->gy;
+	for (int ty = part->first * Q_TILE; ty < Q_H; ty += Q_TILE * Q_THREADS) {
 		for (int tx = 0; tx < Q_W; tx += Q_TILE) {
 			int bx = gx, by = gy;
 			double tb = quad_cost(ref, f, tx, ty, Q_TILE, 4, gx, gy) * 0.95;
@@ -788,7 +1187,7 @@ static void quad_merge(const uint16_t *ref, const uint16_t *f, float *sum, float
 					}
 					/* measured, in block sums: a floor, and light's own noise */
 					l = l / 4 - 4 * Q_BLACK;
-					float var = (80 + 1.4f * (float)again * (l > 0 ? l : 0)) * 2 * 4;
+					float var = (quad.cam->floor + quad.cam->shot * again * (l > 0 ? l : 0)) * 2 * 4;
 					float w = 1 / (1 + d * d / (var * 4));
 					w = w * w;
 					for (int c = 0; c < 4; c++) {
@@ -798,6 +1197,28 @@ static void quad_merge(const uint16_t *ref, const uint16_t *f, float *sum, float
 					}
 				}
 			}
+		}
+	}
+	return NULL;
+}
+
+/* f onto ref: sum and weight gain what fits */
+static void quad_merge(const uint16_t *ref, const uint16_t *f, float *sum, float *weight, double again) {
+	struct quad_part part[Q_THREADS];
+	pthread_t t[Q_THREADS];
+	bool on[Q_THREADS];
+	int gx, gy;
+	quad_align(ref, f, &gx, &gy);
+	for (int i = 0; i < Q_THREADS; i++) {
+		part[i] = (struct quad_part){ ref, f, sum, weight, again, gx, gy, i };
+		on[i] = pthread_create(&t[i], NULL, quad_merge_part, &part[i]) == 0;
+		if (!on[i]) {
+			quad_merge_part(&part[i]);
+		}
+	}
+	for (int i = 0; i < Q_THREADS; i++) {
+		if (on[i]) {
+			pthread_join(t[i], NULL);
 		}
 	}
 }
@@ -877,7 +1298,7 @@ static double quad_peak(const float *f) {
 	return (i + 1) / 64.;
 }
 
-static cairo_surface_t *quad_capture(void) {
+static cairo_surface_t *quad_shoot(void) {
 	size_t n = (size_t)Q_W * Q_H;
 	uint16_t *ref = malloc(n * 2), *f = malloc(n * 2), *tmp = malloc(n * 2);
 	float *sum = malloc(n * sizeof(float)), *weight = malloc(n * sizeof(float));
@@ -890,7 +1311,7 @@ static cairo_surface_t *quad_capture(void) {
 		sum[i] = ref[i];
 		weight[i] = 1;
 	}
-	int want = quad.lines > 12000 ? 2 : Q_MERGE;
+	int want = quad.lines * Q_LINE > 0.14 ? 2 : quad.cam->mw > 3000 ? Q_MERGE_FULL : Q_MERGE;
 	while (frames < want && quad_take(f, wait)) {
 		quad_merge(ref, f, sum, weight, quad.again);
 		frames++;
@@ -943,6 +1364,43 @@ out:
 	free(tmp);
 	free(sum);
 	free(weight);
+	return sf;
+}
+
+/* Light enough for the main sensor's 16 million small pixels? In the dark the frames
+ * at half size, more of them, make the better picture. */
+static bool quad_bright_enough(void) {
+	return quad.lines * Q_LINE * quad.again * quad.k < 0.45;	/* 1/10 s and a gain of 4.5 */
+}
+
+/* All of the main sensor in full, for one photo; false if it gives no frames. */
+static bool quad_full(uint16_t *skip) {
+	for (int i = 0; i < 6; i++) {
+		if (quad_open(QUAD_MAIN_FULL, true) && quad_take(skip, 400)) {
+			bool ok = true;
+			for (int j = 0; ok && j < 3; j++) {	/* the lens is back in place by then */
+				ok = quad_take(skip, 400);
+			}
+			return ok;
+		}
+	}
+	return false;
+}
+
+static cairo_surface_t *quad_capture(void) {
+	bool full = false;
+	if (quad.mode == QUAD_MAIN && quad_bright_enough()) {
+		uint16_t *skip = malloc(4656 * 3496 * sizeof(uint16_t));
+		full = skip && quad_full(skip);
+		free(skip);
+		if (!full && !quad_open(QUAD_MAIN, true)) {
+			return NULL;
+		}
+	}
+	cairo_surface_t *sf = quad_shoot();
+	if (full) {
+		quad_open(QUAD_MAIN, true);	/* (quad_poll starts it again if this fails) */
+	}
 	return sf;
 }
 

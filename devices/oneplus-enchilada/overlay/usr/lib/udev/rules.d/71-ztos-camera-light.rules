@@ -1,0 +1,6 @@
+# The rear flash LEDs, for the camera app: the logged-in user is in group video.
+ACTION=="add|change", SUBSYSTEM=="leds", KERNEL=="*:flash", RUN+="/usr/bin/chgrp video /sys%p/brightness", RUN+="/usr/bin/chmod g+w /sys%p/brightness"
+# The rear lenses' motors lose their power as soon as they are let go of, not a second
+# later. A main sensor (IMX519) started while its motor is still powered gives no
+# frames half of the time: 24 of 48 starts failed, and none of 40 with this.
+ACTION=="add|bind|change", SUBSYSTEM=="i2c", DRIVER=="lc898217xc", ATTR{power/autosuspend_delay_ms}="0"

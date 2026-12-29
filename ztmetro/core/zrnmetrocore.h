@@ -86,6 +86,8 @@ struct zmc_app {
 	 * the lift). Return true on down to own that touch: zmc then sends its
 	 * moves and lift here and does nothing else with it. */
 	bool (*touch)(int phase, int id, double x, double y, uint32_t time);
+	/* touch gets a second finger too, by its own id, while it owns the first */
+	bool two_fingers;
 	/* the page never scrolls or rubber-bands under a drag */
 	bool fixed;
 	/* the overlay may cover the header: draw the cached header before overlay */

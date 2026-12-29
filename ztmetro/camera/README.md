@@ -39,6 +39,17 @@ shutter now uses the same glyph. The SVG remains an icon-theme fallback.
   Every number in it was measured on the phone, see the top of the file. White balance, ISO,
   shutter speed and exposure dials work; focus is fixed.
 
+* The OnePlus 6's rear cameras (same file). The main one (IMX519) is read at half size
+  for the viewfinder, in full for photos in fair light (16 MP), and from 1.7x its middle
+  in full, so zoom to about 2x costs a photo no detail. The second one (IMX376) sees the
+  same view 1.06 times larger, in 5 MP: it is no telephoto lens, so zoom does not switch to
+  it; the lens button does. Pinch or tap 1/2/4 to zoom (to 6x), tap the picture to focus
+  there; it focuses again by itself when the scene changes. The flash button goes off,
+  auto, on, lamp: it is the LEDs' steady light, not their short, brighter strobe. It needs
+  `71-ztos-camera-light.rules` (devices/oneplus-enchilada), which also lets the main sensor
+  start reliably. Not calibrated yet: the rear colour matrix (no reference photo) and
+  corner fall-off (no white sheet); the infinity end of the focus dial is a guess.
+
 * If `/dev/zrn-cam` exists (`camera/driver`, loaded by hand, never at boot): the real
   cameras, RAW with no ISP. The GPU reads each frame directly from the driver and makes
   the picture; see `../../camera/README.md`, Image quality. The facing button goes rear,
@@ -62,7 +73,7 @@ For V4L2/replay only exposure and WB are applied in software. Sensor-side manual
 controls and hardware autofocus are not wired. Front/rear toggles select test
 fixtures only; real source switching uses the source menu or `--device`.
 
-Photos save full source frames (not the cropped portrait preview) as PNG under
+Photos save full source frames (not the cropped portrait preview) as JPEG under
 `~/Pictures/ztCamera`. The thumbnail opens the newest photo. Video writes BGRA
 frames at up to 15 fps, without audio or a container, with a 48 MiB safety cap.
 Disk errors stop recording. Convert with the dimensions of the selected source:

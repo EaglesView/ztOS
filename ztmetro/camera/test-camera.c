@@ -132,8 +132,108 @@ static void test_quad(void) {
 	quad.lum = 0;
 }
 
+/* The rear cameras: other sizes, zoom, focus. */
+static void test_rear(void) {
+	/* a plain frame, ten bits packed in fives, from the window on */
+	quad.cam = &quad_cams[QUAD_MAIN_CLOSE];
+	quad.w = 64;
+	quad.h = 8;
+	quad.wx = 12;
+	quad.wy = 4;
+	enum { STRIDE = 4800 };
+	uint8_t *in = malloc(STRIDE * 16);
+	uint16_t out[64 * 9] = { 0 };
+	for (int i = 0; i < STRIDE * 16; i++) in[i] = (uint8_t)(128 + quad_noise(127));
+	quad_plain_rows(in, STRIDE, out, 0, 8);
+	for (int y = 0; y < 8; y++) {
+		for (int x = 0; x < 64; x++) {
+			const uint8_t *p = in + (y + 4) * STRIDE + (x + 12) / 4 * 5;
+			assert(out[y * 64 + x] == ((p[x % 4] << 2) | (p[4] >> (x % 4 * 2) & 3)) * 4);
+		}
+	}
+	for (int x = 0; x < 64; x++) assert(out[8 * 64 + x] == 0);
+	quad.cam = &quad_cams[QUAD_SECOND];	/* its focus pixels are filled in, nothing else changes */
+	uint16_t two[64 * 8];
+	quad_plain_rows(in, STRIDE, two, 0, 8);
+	for (int i = 0; i < 64 * 8; i++) {
+		if (i / 64 % 4 != 1 || i % 4 != 1) assert(two[i] == out[i]);
+		else if (i % 64 > 1) assert(two[i] == (out[i - 2] + out[i + 2]) / 2);
+	}
+	free(in);
+
+	/* any zoom: inside the frame, in steps that keep the colours, and of one shape */
+	for (int m = 0; m < 5; m++) {
+		quad.cam = &quad_cams[m];
+		for (double z = 1; z <= Q_ZOOM_MAX; z += 0.013) {
+			quad.zoom = z;
+			quad_window();
+			assert(quad.w > 300 && quad.h > 200 && quad.w % 8 == 0 && quad.h % 4 == 0);
+			assert(quad.wx >= 0 && quad.wy >= 0 && quad.wx % 4 == 0 && quad.wy % 4 == 0);
+			assert(quad.wx + quad.w <= quad.cam->mw && quad.wy + quad.h <= quad.cam->mh);
+			assert(fabs((double)quad.w / quad.h / quad.cam->fw * quad.cam->fh - 1) < 0.02);
+			if (m == QUAD_MAIN_CLOSE && z >= Q_WIDER) {	/* no jump where the readings change */
+				assert(fabs(quad.w * z / quad.cam->fw - 1) < 0.03);
+			}
+		}
+	}
+
+	/* focus, on a made-up lens that is sharp at 505 */
+	quad.cam = &quad_cams[QUAD_MAIN];
+	quad.zoom = 1;
+	quad_window();
+	uint16_t *f = malloc((size_t)quad.w * quad.h * 2);
+	ui.ctl[1] = 0;
+	quad.again = 1;
+	quad.settle = 0;
+	quad.calm = 5;
+	quad_focus_start(0.5, 0.5);
+	int frames = 0;
+	for (; frames < 200 && quad.af.state != AF_HOLD; frames++) {
+		double blur = 1 / (1 + pow((quad.af.pos - 505) / 40., 2));
+		for (int y = quad.h / 3; y < quad.h * 2 / 3; y++) {
+			for (int x = quad.w / 4; x < quad.w * 3 / 4; x++) {
+				f[(size_t)y * quad.w + x] = (uint16_t)(1200 + 600 * blur * sin(x / 3.) + quad_noise(8));
+			}
+		}
+		quad_focus(f);
+	}
+	printf("rear camera: focus at %d of 505 after %d frames\n", quad.af.pos, frames);
+	assert(abs(quad.af.pos - 505) <= AF_CLOSE && frames < 60 && !quad.af.weak);
+	/* and with nothing to see it gives up, at a middling distance */
+	quad_focus_start(0.5, 0.5);
+	for (size_t i = 0, n = (size_t)quad.w * quad.h; i < n; i++) f[i] = (uint16_t)(1200 + quad_noise(8));
+	for (int i = 0; i < 200 && quad.af.state != AF_HOLD; i++) quad_focus(f);
+	assert(quad.af.state == AF_HOLD && quad.af.weak && quad.af.pos == 540);
+	free(f);
+
+	/* a tap lands where the picture shows it */
+	double x, y;
+	zmc.width = 360;
+	zmc.height = 720;
+	assert(quad_place(180, 360, &x, &y) && fabs(x - 0.5) < 0.01 && fabs(y - 0.5) < 0.01);
+	assert(!quad_place(180, 20, &x, &y));
+	assert(quad_place(5, 130, &x, &y) && x < 0.05 && y > 0.95);	/* the top left is the rows' start, the last one */
+
+	/* two fingers: closer, never past the ends, and no tap out of it */
+	src.kind = SRC_QUAD;
+	touch(0, 1, 160, 300, 0);
+	touch(0, 2, 200, 300, 0);
+	touch(1, 2, 260, 300, 0);
+	assert(fabs(quad.zoom - 2.5) < 0.01);
+	touch(1, 2, 2000, 300, 0);
+	assert(quad.zoom == Q_ZOOM_MAX);
+	touch(2, 2, 0, 0, 0);
+	touch(2, 1, 0, 0, 0);
+	assert(!ui.focusing);
+	src.kind = SRC_SCENE;
+	quad.zoom = 1;
+	quad.cam = &quad_cams[QUAD_FRONT];
+	quad_window();
+}
+
 int main(void) {
 	test_quad();
+	test_rear();
 	assert(ui.ctl[4] == 6); /* startup must be zero EV, not -3 EV */
 	char temp[] = "/tmp/ztcamera-check-XXXXXX";
 	assert(mkdtemp(temp));

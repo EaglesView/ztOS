@@ -44,6 +44,13 @@ partition and slot layout, save the data needed to restore postmarketOS,
 and agree on a recovery path. An image build alone does not establish that
 the phone boots or that hardware features work.
 
+## OnePlus 6 cameras
+
+All three work in ztCamera (see `ztmetro/camera/README.md`). The overlay's udev rules
+`70-ztos-camera-buffers.rules` and `71-ztos-camera-light.rules` are needed: the second
+gives the camera the flash LEDs and cuts the lens motors' power at once, without which
+half of the main sensor's starts give no picture.
+
 ## OnePlus 6 motion sensors
 
 The optional [ztos-sdsp.service](ztos-sdsp.service) serves files to the sensor

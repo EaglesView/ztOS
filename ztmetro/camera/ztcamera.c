@@ -14,7 +14,7 @@
  *   - a raw YUYV file replayed in a loop (--replay FILE [--size WxH] [--rate]);
  *   - any /dev/videoN that exists (--device), through the ordinary V4L2 mmap
  *     streaming path, waiting for the day a sensor driver lands.
- * Photos go to ~/Pictures/ztCamera as PNGs. Video records the frames the
+ * Photos go to ~/Pictures/ztCamera as JPEGs. Video records the frames the
  * viewfinder shows, raw (bgra, s=<w>x<h>); ffmpeg -f rawvideo turns them into
  * anything else.
  *
@@ -29,6 +29,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +41,7 @@
 #include <unistd.h>
 
 #include <linux/videodev2.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
 
 #if HAVE_GSTREAMER
 #include <gst/gst.h>
@@ -64,8 +66,9 @@ static void gst_cam_close(void);
 
 enum source_kind { SRC_SCENE, SRC_REPLAY, SRC_V4L2, SRC_RAW, SRC_CAM, SRC_QUAD };
 enum mode { MODE_PHOTO, MODE_VIDEO };
+enum flash { FLASH_OFF, FLASH_AUTO, FLASH_ON, FLASH_LAMP, FLASH_N };	/* lamp: lit all the time */
 enum hit { HIT_NONE, HIT_BACK, HIT_MORE, HIT_CONTROL, HIT_SHUTTER, HIT_VIDEO,
-	HIT_FACING, HIT_LENSES, HIT_THUMB, HIT_DIAL, HIT_MENU, HIT_VIEW };
+	HIT_FACING, HIT_LENSES, HIT_FLASH, HIT_ZOOM, HIT_THUMB, HIT_DIAL, HIT_MENU, HIT_VIEW };
 
 /* The Lumia's five, in the order they sit in: white balance, focus, ISO,
  * shutter speed, exposure. Index 0 is "auto" where there is one. The widest
@@ -121,9 +124,14 @@ static struct {
 	char rec_path[384];
 	uint32_t frames, fps_clock;
 	int fps;
+	enum flash flash;
+	bool second;		/* the rear camera beside the main one */
+	double focus_x, focus_y;	/* where the brackets are, points */
+	bool shooting, lit;	/* a photo waiting for light and focus; with flash */
+	uint32_t shoot_at;
 	char note[130];		/* the last thing worth a line at the bottom */
 	uint32_t note_until;
-} ui = { .mode = MODE_PHOTO, .dial = -1, .timer_left = -1, .ctl = { 0, 0, 0, 0, 6 } };
+} ui = { .mode = MODE_PHOTO, .dial = -1, .timer_left = -1, .ctl = { 0, 0, 0, 0, 6 }, .flash = FLASH_AUTO };
 
 static cairo_surface_t *chrome, *dial_sf, *scratch, *prev, *white;
 static unsigned chrome_rev, dial_rev;
@@ -140,6 +148,53 @@ static void note(const char *fmt, ...);
 #include "raw-source.h"
 #include "quad-source.h"
 
+/* ---- the flash LEDs, which a udev rule gives to group video ---- */
+
+static int light_fd[2] = { -1, -1 };
+static int light_now;
+
+/* 0 to 255, of what the driver allows for as long as one likes */
+static bool light(int level) {
+	static const char *const led[2] = { "white", "yellow" };
+	char text[8];
+	int len = snprintf(text, sizeof(text), "%d\n", level);
+	bool ok = false;
+	for (int i = 0; i < 2; i++) {
+		if (light_fd[i] < 0) {
+			char path[64];
+			snprintf(path, sizeof(path), "/sys/class/leds/%s:flash/brightness", led[i]);
+			light_fd[i] = open(path, O_WRONLY | O_CLOEXEC);
+		}
+		ok |= light_fd[i] >= 0 && pwrite(light_fd[i], text, (size_t)len, 0) == len;
+	}
+	if (ok) {
+		light_now = level;
+	}
+	return ok;
+}
+
+/* Never leave it burning, however the app ends. */
+static void light_killed(int sig) {
+	for (int i = 0; i < 2; i++) {
+		if (light_fd[i] >= 0 && pwrite(light_fd[i], "0\n", 2, 0) != 2) {
+			continue;
+		}
+	}
+	signal(sig, SIG_DFL);
+	raise(sig);
+}
+
+#define LIGHT_PHOTO	255
+#define LIGHT_LAMP	80
+
+/* The lamp follows its button, and only a rear camera has one. */
+static void light_rest(void) {
+	int want = ui.flash == FLASH_LAMP && src.kind == SRC_QUAD && !ui.front ? LIGHT_LAMP : 0;
+	if (want != light_now) {
+		light(want);
+	}
+}
+
 /* ---- where things sit, in points ----------------------------------------- */
 
 static double ctl_cx(int i) { return zmc.width / 2 + (i - (N_CONTROLS - 1) / 2.0) * 40; }
@@ -150,6 +205,11 @@ static double facing_cy(void) { return video_cy() - 52; }
 static double dial_cx(void) { return DIAL_SIZE / 2 - 6; }
 static double dial_cy(void) { return zmc.height / 2; }
 static double thumb_y(void) { return zmc.height - 92; }
+static double flash_cx(void) { return 194; }
+static double zoom_cy(void) { return zmc.height - 148; }
+static const double zoom_stop[] = { 1, 2, 4 };
+#define N_ZOOM 3
+static double zoom_cx(int i) { return zmc.width / 2 + (i - 1) * 42; }
 #define THUMB_W	88
 #define THUMB_H	66
 #define MENU_ITEMS	6
@@ -192,6 +252,53 @@ static void white_make(void) {
 
 /* ---- the camera roll ------------------------------------------------------ */
 
+/* A full-size PNG took 14 seconds to write, a JPEG one or two. */
+static bool photo_save(cairo_surface_t *s, const char *path) {
+	int w = cairo_image_surface_get_width(s), h = cairo_image_surface_get_height(s);
+	int from = cairo_image_surface_get_stride(s);
+	const uint8_t *in = cairo_image_surface_get_data(s);
+	GdkPixbuf *p = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, w, h);
+	if (!p || !in) {
+		return false;
+	}
+	uint8_t *out = gdk_pixbuf_get_pixels(p);
+	int to = gdk_pixbuf_get_rowstride(p);
+	for (int y = 0; y < h; y++) {
+		const uint32_t *a = (const uint32_t *)(in + (size_t)y * from);
+		uint8_t *b = out + (size_t)y * to;
+		for (int x = 0; x < w; x++, b += 3) {
+			b[0] = (uint8_t)(a[x] >> 16);
+			b[1] = (uint8_t)(a[x] >> 8);
+			b[2] = (uint8_t)a[x];
+		}
+	}
+	bool ok = gdk_pixbuf_save(p, path, "jpeg", NULL, "quality", "95", NULL);
+	g_object_unref(p);
+	return ok;
+}
+
+/* no larger than size either way */
+static cairo_surface_t *photo_load(const char *path, int size) {
+	GdkPixbuf *p = gdk_pixbuf_new_from_file_at_scale(path, size, size, TRUE, NULL);
+	if (!p) {
+		return NULL;
+	}
+	int w = gdk_pixbuf_get_width(p), h = gdk_pixbuf_get_height(p), n = gdk_pixbuf_get_n_channels(p);
+	cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
+	uint8_t *out = cairo_image_surface_get_data(s);
+	const uint8_t *in = gdk_pixbuf_read_pixels(p);
+	for (int y = 0; out && y < h; y++) {
+		const uint8_t *a = in + (size_t)y * gdk_pixbuf_get_rowstride(p);
+		uint32_t *b = (uint32_t *)(out + (size_t)y * cairo_image_surface_get_stride(s));
+		for (int x = 0; x < w; x++, a += n) {
+			b[x] = 0xff000000u | (uint32_t)a[0] << 16 | (uint32_t)a[1] << 8 | a[2];
+		}
+	}
+	cairo_surface_mark_dirty(s);
+	g_object_unref(p);
+	return s;
+}
+
 static void roll_scan(void) {
 	roll_count = 0;
 	last_path[0] = 0;
@@ -203,7 +310,7 @@ static void roll_scan(void) {
 	struct dirent *e;
 	while ((e = readdir(d))) {
 		size_t n = strlen(e->d_name);
-		if (n < 5 || strcmp(e->d_name + n - 4, ".png") != 0) {
+		if (n < 5 || (strcmp(e->d_name + n - 4, ".png") != 0 && strcmp(e->d_name + n - 4, ".jpg") != 0)) {
 			continue;
 		}
 		roll_count++;
@@ -238,11 +345,7 @@ static void thumb_load(void) {
 	if (!last_path[0]) {
 		return;
 	}
-	cairo_surface_t *s = cairo_image_surface_create_from_png(last_path);
-	if (cairo_surface_status(s) == CAIRO_STATUS_SUCCESS) {
-		last_shot = thumb_of(s);
-	}
-	cairo_surface_destroy(s);
+	last_shot = photo_load(last_path, 200);
 	chrome_redraw_mark();
 }
 
@@ -261,6 +364,10 @@ static void frame_alloc(int w, int h) {
 }
 
 static void source_stop(void) {
+	ui.shooting = ui.lit = false;
+	if (light_now) {
+		light(0);
+	}
 #if HAVE_GSTREAMER
 	gst_cam_close();
 #endif
@@ -466,10 +573,12 @@ static void source_start(enum source_kind want) {
 	case SRC_QUAD:
 #if HAVE_GSTREAMER
 	case SRC_CAM:
-		if (ui.front && quad_open()) {
+		quad.zoom = 1;
+		if (quad_open(ui.front ? QUAD_FRONT : ui.second ? QUAD_SECOND : QUAD_MAIN, false)) {
 			frame_alloc(FRAME_H, FRAME_W);
-			snprintf(src.name, sizeof(src.name), "front camera (IMX371)");
+			snprintf(src.name, sizeof(src.name), "%s", quad.cam->name);
 			src.kind = SRC_QUAD;
+			light_rest();
 			break;
 		}
 		if (gst_cam_open(ui.front)) {
@@ -791,9 +900,41 @@ static struct {
 
 static void *save_thread(void *unused) {
 	(void)unused;
-	save.status = cairo_surface_write_to_png(save.shot, save.path);
+	save.status = photo_save(save.shot, save.path) ? CAIRO_STATUS_SUCCESS : CAIRO_STATUS_WRITE_ERROR;
 	__atomic_store_n(&save.done, true, __ATOMIC_RELEASE);
 	return NULL;
+}
+
+/* A rear photo first gets its light, and focus. True once there is no more to wait
+ * for; until then tick() asks again. */
+static bool shot_ready(void) {
+	uint32_t now = zmc_now_ms();
+	if (!ui.shooting) {
+		bool dark = quad.lum > 0 && quad.lines * quad.cam->line * quad.again * quad.k > quad.cam->dim;
+		ui.shooting = true;
+		ui.shoot_at = now;
+		ui.lit = ui.flash == FLASH_ON || (ui.flash == FLASH_AUTO && dark);
+		if (ui.lit) {
+			ui.lit = light(LIGHT_PHOTO);
+			quad.warm_set = false;	/* the light has another colour now */
+			quad.calm = 0;
+			quad.settle = 3;
+			if (!ui.ctl[1] && (quad.af.state != AF_HOLD || quad.af.weak)) {
+				quad_focus_start(quad.af.x, quad.af.y);
+			}
+		}
+	}
+	return now - ui.shoot_at > 5000 || (quad.calm >= 3 && !quad_focus_busy());
+}
+
+static void shot_over(void) {
+	ui.shooting = false;
+	if (ui.lit) {
+		ui.lit = false;
+		light(0);
+		light_rest();
+		quad.warm_set = false;
+	}
 }
 
 static void capture_photo(void) {
@@ -813,7 +954,15 @@ static void capture_photo(void) {
 			return;
 		}
 	} else if (src.kind == SRC_QUAD) {
+		if (save.busy) {
+			note("still saving the last photo");
+			return;
+		}
+		if (quad.seq && !ui.front && !shot_ready()) {
+			return;
+		}
 		shot = quad.seq ? quad_capture() : NULL;
+		shot_over();
 		if (!shot) {
 			note("could not take a photo");
 			return;
@@ -827,7 +976,7 @@ static void capture_photo(void) {
 	char path[320];
 	unsigned n = 0;
 	do {
-		snprintf(path, sizeof(path), "%s/IMG_%02d%02d%02d_%02d%02d%02d_%u.png",
+		snprintf(path, sizeof(path), "%s/IMG_%02d%02d%02d_%02d%02d%02d_%u.jpg",
 			roll_dir, tm.tm_year % 100, tm.tm_mon + 1, tm.tm_mday,
 			tm.tm_hour, tm.tm_min, tm.tm_sec, n);
 		n++;
@@ -837,7 +986,7 @@ static void capture_photo(void) {
 		cairo_surface_destroy(shot);
 		return;
 	}
-	/* a full-size PNG takes seconds: on a thread, so the viewfinder keeps going */
+	/* writing a full-size photo takes a while: on a thread, so the viewfinder keeps going */
 	if (save.busy) {
 		note("still saving the last photo");
 		cairo_surface_destroy(shot);
@@ -1181,7 +1330,8 @@ static void chrome_draw(cairo_t *cr) {
 	/* focus: the brackets come in while the shutter is held, and take the
 	 * accent when they lock */
 	if (ui.focusing || ui.focused) {
-		double cx = zmc.width / 2, cy = zmc.height / 2, s = ui.focused ? 46 : 58;
+		double cx = ui.focus_x > 0 ? ui.focus_x : zmc.width / 2;
+		double cy = ui.focus_x > 0 ? ui.focus_y : zmc.height / 2, s = ui.focused ? 46 : 58;
 		zmc_set_rgb(cr, ui.focused ? zmc.accent : 0xffffff);
 		cairo_set_line_width(cr, 2.4);
 		for (int i = 0; i < 4; i++) {
@@ -1192,7 +1342,8 @@ static void chrome_draw(cairo_t *cr) {
 		}
 		cairo_stroke(cr);
 		if (ui.focused) {
-			zmc_text_centred(cr, "locked", FONT_SEMIBOLD, 10, cx, cy + s + 10);
+			zmc_text_centred(cr, src.kind == SRC_QUAD && quad.af.weak ? "nothing to focus on" : "locked",
+				FONT_SEMIBOLD, 10, cx, cy + s + 10);
 		}
 	}
 
@@ -1319,6 +1470,39 @@ static void chrome_draw(cairo_t *cr) {
 	glyph(cr, "lenses");
 	cairo_restore(cr);
 
+	/* the flash, and how close */
+	if (src.kind == SRC_QUAD && !ui.front) {
+		static const char *const says[FLASH_N] = { "off", "auto", "on", "lamp" };
+		double cx = flash_cx(), cy = zmc.height - 59;
+		chrome_button(cr, cx, cy, 20, ui.flash >= FLASH_ON);
+		cairo_set_source_rgba(cr, 1, 1, 1, ui.flash == FLASH_OFF ? 0.5 : 1);
+		static const double bolt[6][2] = { { 2, -13 }, { -6, -1 }, { -1, -1 }, { -3, 7 }, { 6, -5 }, { 1, -5 } };
+		for (int i = 0; i < 6; i++) {
+			cairo_line_to(cr, cx + bolt[i][0], cy + bolt[i][1]);
+		}
+		cairo_close_path(cr);
+		cairo_fill(cr);
+		zmc_text_centred(cr, says[ui.flash], FONT_SEMIBOLD, 7.5, cx, cy + 7);
+	}
+	if (src.kind == SRC_QUAD) {
+		int at = 0;
+		for (int i = 0; i < N_ZOOM; i++) {
+			at = quad.zoom >= zoom_stop[i] - 0.05 ? i : at;
+		}
+		for (int i = 0; i < N_ZOOM; i++) {
+			char n[16];
+			snprintf(n, sizeof(n), i == at ? "%.3g\xc3\x97" : "%.3g",
+				i == at ? round(quad.zoom * 10) / 10 : zoom_stop[i]);
+			cairo_set_source_rgba(cr, 0, 0, 0, 0.35);
+			cairo_new_sub_path(cr);
+			cairo_arc(cr, zoom_cx(i), zoom_cy(), 16, 0, 2 * M_PI);
+			cairo_fill(cr);
+			chrome_button(cr, zoom_cx(i), zoom_cy(), 16, i == at);
+			cairo_set_source_rgb(cr, 1, 1, 1);
+			zmc_text_centred(cr, n, FONT_SEMIBOLD, 10, zoom_cx(i), zoom_cy() - 7);
+		}
+	}
+
 	/* the status line, and anything that just happened */
 	cairo_set_source_rgba(cr, 1, 1, 1, 0.62);
 	char line[160];
@@ -1384,7 +1568,7 @@ static void chrome_draw(cairo_t *cr) {
 			"the dials drive the test scene; a real camera,",
 			"when one arrives, is driven through V4L2.",
 			"",
-			"photos: ~/Pictures/ztCamera (PNG)",
+			"photos: ~/Pictures/ztCamera (JPEG)",
 			"video: the raw frames, bgra, for ffmpeg",
 		};
 		for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
@@ -1602,6 +1786,16 @@ static enum hit hit_at(double x, double y) {
 	if (in_circle(x, y, 146, zmc.height - 59, 24)) {
 		return HIT_LENSES;
 	}
+	if (src.kind == SRC_QUAD) {
+		if (!ui.front && in_circle(x, y, flash_cx(), zmc.height - 59, 24)) {
+			return HIT_FLASH;
+		}
+		for (int i = 0; i < N_ZOOM; i++) {
+			if (in_circle(x, y, zoom_cx(i), zoom_cy(), 21)) {
+				return HIT_ZOOM;
+			}
+		}
+	}
 	if (x >= 12 && x <= 12 + THUMB_W && y >= thumb_y() - 4 && y <= thumb_y() + THUMB_H + 4) {
 		return HIT_THUMB;
 	}
@@ -1639,6 +1833,53 @@ static void source_cycle(void) {
 	} else {
 		source_start(SRC_SCENE);
 	}
+	chrome_redraw_mark();
+}
+
+/* The other rear camera. It shows the same as the main one: this is for a lens of
+ * its own, not for getting closer. */
+static void lens_toggle(void) {
+	if (ui.front) {
+		note("the front has one camera");
+		return;
+	}
+	ui.second = !ui.second;
+	source_start(SRC_CAM);
+	note("%s", src.name);
+}
+
+static void flash_next(void) {
+	ui.flash = (ui.flash + 1) % FLASH_N;
+	if (ui.flash != FLASH_OFF && !light(light_now)) {
+		ui.flash = FLASH_OFF;
+		note("no access to the flash");
+	}
+	light_rest();
+	chrome_redraw_mark();
+}
+
+static void zoom_to(double zoom) {
+	quad.zoom = fmin(Q_ZOOM_MAX, fmax(1, zoom));
+	quad.zoom_at = zmc_now_ms();
+	chrome_redraw_mark();
+}
+
+static void focus_at(double x, double y) {
+	double fx, fy;
+	if (src.kind != SRC_QUAD || !quad.cam->lens || ui.shooting || !quad_place(x, y, &fx, &fy)) {
+		return;
+	}
+	if (ui.ctl[1]) {
+		note("focus is set by hand");
+		return;
+	}
+	quad_focus_start(fx, fy);
+	ui.focus_x = x;
+	ui.focus_y = y;
+	ui.focusing = true;
+	ui.focused = false;
+	ui.focus_at = zmc_now_ms();
+	zmc_haptic("tick");
 	chrome_redraw_mark();
 }
 
@@ -1726,12 +1967,7 @@ static void review_open(void) {
 	cairo_surface_destroy(review_shot);
 	review_shot = NULL;
 	if (last_path[0]) {
-		cairo_surface_t *s = cairo_image_surface_create_from_png(last_path);
-		if (cairo_surface_status(s) == CAIRO_STATUS_SUCCESS) {
-			review_shot = s;
-		} else {
-			cairo_surface_destroy(s);
-		}
+		review_shot = photo_load(last_path, 2048);
 	}
 	if (review_shot) {
 		ui.reviewing = true;
@@ -1745,6 +1981,36 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 	static enum hit down = HIT_NONE;
 	static int ctl_i, menu_i;
 	static double down_x, down_y, last_x, last_y;
+	/* two fingers on the viewfinder: closer or further, and no tap for either of them */
+	static struct { int id; bool on; double x, y; } finger[2];
+	static bool pinched;
+	static double pinch_from, zoom_from;
+	int f = phase == 0 ? (finger[0].on ? 1 : 0) : finger[1].on && finger[1].id == id ? 1 : 0;
+	if (phase <= 1) {
+		finger[f].id = id;
+		finger[f].on = true;
+		finger[f].x = x;
+		finger[f].y = y;
+	} else {
+		finger[f].on = false;
+	}
+	if (phase == 0 && f == 1) {
+		if (down != HIT_VIEW || src.kind != SRC_QUAD || ui.menu || ui.about) {
+			finger[1].on = false;
+			return false;
+		}
+		pinched = true;
+		pinch_from = fmax(20, hypot(finger[0].x - finger[1].x, finger[0].y - finger[1].y));
+		zoom_from = quad.zoom;
+		return true;
+	}
+	if (pinched) {
+		if (phase == 1 && finger[0].on && finger[1].on) {
+			zoom_to(zoom_from * hypot(finger[0].x - finger[1].x, finger[0].y - finger[1].y) / pinch_from);
+		}
+		pinched = finger[0].on || finger[1].on;
+		return true;
+	}
 	/* Wayland touch-up has no coordinates; retain the last finger position. */
 	if (phase == 0 || phase == 1) {
 		last_x = x;
@@ -1783,6 +2049,11 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 			}
 		} else if (down == HIT_SHUTTER && ui.mode == MODE_PHOTO) {
 			ui.shutter_at = time;
+			ui.focus_x = 0;
+			if (src.kind == SRC_QUAD && quad.cam->lens && !ui.ctl[1] && quad.af.state != AF_HOLD &&
+					!quad_focus_busy()) {
+				quad_focus_start(0.5, 0.5);
+			}
 			ui.focusing = true;
 			ui.focused = false;
 			ui.focus_at = time;
@@ -1839,15 +2110,13 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 		}
 		break;
 	case HIT_SHUTTER:
+		ui.focusing = ui.focused = false;
+		ui.shutter_at = 0;
 		if (off) {
+			chrome_redraw_mark();
 			break;
 		}
-		ui.focusing = ui.focused = false;
-		if (ui.mode == MODE_PHOTO) {
-			capture_or_start();
-		} else {
-			capture_or_start();
-		}
+		capture_or_start();
 		chrome_redraw_mark();
 		break;
 	case HIT_VIDEO:
@@ -1870,10 +2139,26 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 		if (!off) {
 			if (src.kind == SRC_RAW) {
 				aperture_toggle();
+			} else if (src.kind == SRC_QUAD) {
+				lens_toggle();
 			} else {
 				source_cycle();
 			}
 			zmc_haptic("tap");
+		}
+		break;
+	case HIT_FLASH:
+		if (!off) {
+			flash_next();
+			zmc_haptic("tap");
+		}
+		break;
+	case HIT_ZOOM:
+		for (int i = 0; !off && i < N_ZOOM; i++) {
+			if (in_circle(down_x, down_y, zoom_cx(i), zoom_cy(), 21)) {
+				zoom_to(zoom_stop[i]);
+				zmc_haptic("tap");
+			}
 		}
 		break;
 	case HIT_THUMB:
@@ -1910,6 +2195,8 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 		} else if (ui.timer_left > 0) {
 			ui.timer_left = -1;	/* a tap cancels the self-timer */
 			chrome_redraw_mark();
+		} else if (!moved && !ui.reviewing) {
+			focus_at(x, y);
 		}
 		break;
 	default:
@@ -1936,7 +2223,13 @@ static void tick(void) {
 			chrome_redraw_mark();
 		}
 	}
-	if (ui.focusing && !ui.focused && now - ui.focus_at > 550) {
+	bool seeks = src.kind == SRC_QUAD && quad.cam->lens;	/* or the brackets only show the time */
+	if (ui.focused && seeks && !ui.shutter_at && now - ui.focus_at > 900) {
+		ui.focused = false;
+		chrome_redraw_mark();
+	}
+	if (ui.focusing && !ui.focused && (seeks ? !quad_focus_busy() : now - ui.focus_at > 550)) {
+		ui.focus_at = now;
 		ui.focusing = false;
 		ui.focused = true;
 		chrome_redraw_mark();
@@ -1959,7 +2252,7 @@ static void tick(void) {
 	if (chrome_stale || ui.dial_anim > 0) {
 		zmc_present();
 	}
-	if (now - last_scene >= FPS_MS) {
+	if (now - last_scene >= FPS_MS - 8) {	/* the timer is a little early now and then */
 		last_scene = now;
 		save_finish();
 		if (src.kind == SRC_RAW) {
@@ -1972,6 +2265,9 @@ static void tick(void) {
 				frame_arrived();
 			}
 		} else if (src.kind == SRC_QUAD) {
+			if (ui.shooting && shot_ready()) {
+				capture_photo();
+			}
 			if (quad_poll()) {
 				if (ui.recording) {
 					quad_to_frame();
@@ -2081,7 +2377,7 @@ static void arrived(int page) {
 static const struct zmc_app camera = {
 	.app_id = "ztcamera", .title = "Camera", .caps = "ZTCAMERA",
 	.render = render, .back = back, .arrived = arrived, .overlay = overlay,
-	.touch = touch, .fixed = true, .overlay_above_header = true,
+	.touch = touch, .two_fingers = true, .fixed = true, .overlay_above_header = true,
 };
 
 /* ---- one picture of it all, with no display at all -------------------------- */
@@ -2187,6 +2483,9 @@ int main(int argc, char **argv) {
 		device_path = "/dev/video0";
 	}
 #endif
+	for (int i = 0; i < 6; i++) {
+		signal((const int[]){ SIGTERM, SIGINT, SIGHUP, SIGSEGV, SIGABRT, SIGBUS }[i], light_killed);
+	}
 	int status = zmc_run(&camera, 0);
 	record_stop(NULL);
 	source_stop();

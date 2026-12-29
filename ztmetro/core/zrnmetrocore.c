@@ -3008,6 +3008,7 @@ static double page_y(double y) {
 }
 
 static int32_t app_touch_id = -1;	/* a finger the app took (zmc_app.touch) */
+static int32_t app_touch_id2 = -1;	/* and the next one (zmc_app.two_fingers) */
 
 static void touch_down(void *data, struct wl_touch *touch, uint32_t serial, uint32_t time,
 		struct wl_surface *surface, int32_t id, wl_fixed_t x, wl_fixed_t y) {
@@ -3023,6 +3024,12 @@ static void touch_down(void *data, struct wl_touch *touch, uint32_t serial, uint
 	if (zmc.app->touch && !zmc.anim_active && !zmc.touching && app_touch_id < 0 &&
 			zmc.app->touch(0, id, wl_fixed_to_double(x), wl_fixed_to_double(y), time)) {
 		app_touch_id = id;
+		return;
+	}
+	if (zmc.app->two_fingers && app_touch_id >= 0) {
+		if (app_touch_id2 < 0 && zmc.app->touch(0, id, wl_fixed_to_double(x), wl_fixed_to_double(y), time)) {
+			app_touch_id2 = id;
+		}
 		return;
 	}
 	bool caught = false;
@@ -3093,8 +3100,8 @@ static void touch_up(void *data, struct wl_touch *touch, uint32_t serial, uint32
 	if (board_touch_up(id)) {
 		return;
 	}
-	if (id == app_touch_id) {
-		app_touch_id = -1;
+	if (id == app_touch_id || id == app_touch_id2) {
+		*(id == app_touch_id ? &app_touch_id : &app_touch_id2) = -1;
 		zmc.app->touch(2, id, 0, 0, time);
 		return;
 	}
@@ -3177,7 +3184,7 @@ static void touch_motion(void *data, struct wl_touch *touch, uint32_t time, int3
 	if (board_touch_motion(id, wl_fixed_to_double(x), wl_fixed_to_double(y))) {
 		return;
 	}
-	if (id == app_touch_id) {
+	if (id == app_touch_id || id == app_touch_id2) {
 		zmc.app->touch(1, id, wl_fixed_to_double(x), wl_fixed_to_double(y), time);
 		return;
 	}
@@ -3241,6 +3248,11 @@ static void touch_motion(void *data, struct wl_touch *touch, uint32_t time, int3
 static void touch_frame(void *data, struct wl_touch *touch) {}
 static void touch_cancel(void *data, struct wl_touch *touch) {
 	board_touch_cancel();
+	if (app_touch_id2 >= 0) {
+		int32_t id = app_touch_id2;
+		app_touch_id2 = -1;
+		zmc.app->touch(3, id, 0, 0, 0);
+	}
 	if (app_touch_id >= 0) {
 		int32_t id = app_touch_id;
 		app_touch_id = -1;
@@ -3813,6 +3825,11 @@ static bool zmc_apply_resize(void) {
 	hold_at = 0;
 	held = false;
 	board_touch_cancel();
+	if (app_touch_id2 >= 0) {
+		int32_t id = app_touch_id2;
+		app_touch_id2 = -1;
+		zmc.app->touch(3, id, 0, 0, 0);
+	}
 	if (app_touch_id >= 0) {
 		int32_t id = app_touch_id;
 		app_touch_id = -1;
