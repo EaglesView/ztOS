@@ -814,9 +814,11 @@ struct zt_server {
 	cairo_surface_t *lock_wall;
 	cairo_surface_t *lock_wall_land;	/* the same photo covering the landscape view (made when wanted) */
 	bool locked;
-	bool call_over_lock;	/* only the phone call may cover the lock */
+	bool call_over_lock;	/* only the phone call and a ringing alarm may cover the lock */
 	bool ringing;		/* ztphone: an incoming call is ringing ("ringing on|off") */
 	bool ring_silenced;	/* power has silenced it once: power is its own again */
+	bool alarm_on;		/* an alarm or timer rings (ztos-alarmd: "alarm_screen", "alarm_screen end") */
+	bool alarm_woke;	/* it switched the screen on, which goes off again after it */
 
 	/* app switcher: the apps as a row of cards, newest on the right */
 	bool switcher;
@@ -1344,6 +1346,11 @@ static void pc_pad_close(struct zt_server *server);
 static void pc_render(struct zt_server *server);
 static void call_end_begin(struct zt_server *server, bool close_after);
 static struct zt_toplevel *call_front(struct zt_server *server);
+/* the windows that may cover the lock: the phone's, and a ringing alarm's */
+static bool over_lock_app(const struct zt_toplevel *t) {
+	const char *id = t && t->xdg_toplevel ? t->xdg_toplevel->app_id : NULL;
+	return id && (!strcmp(id, "ztphone") || !strcmp(id, "ztalarm"));
+}
 static bool ringing_key(struct zt_server *server, uint32_t keycode);
 
 /* In a window on another desktop (scripts/dev/run-nested.sh, any machine),
@@ -1517,6 +1524,7 @@ static const struct {
 	{ "ztosial", true },
 	{ "ztfiles", true },
 	{ "ztpower", true },
+	{ "ztclock", true },
 	{ "ztsound", true },
 	{ "ztcontacts", true },
 	{ "ztmessages", true },
@@ -1524,6 +1532,7 @@ static const struct {
 	{ "ztos.ca.ztos.gallery", true },	/* (made with the ztOS SDK, whose windows are "ztos.<id>") */
 	/* upright only */
 	{ "ztphone", false },
+	{ "ztalarm", false },
 	{ "ztcamera", false },
 	{ "ztzroovmusic", false },
 	{ "zrndevtest", false },
@@ -11286,8 +11295,7 @@ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel
     if (toplevel) toplevel->background_hidden = false;
 	struct zt_toplevel *t, *previous = server->shown;
 	/* the phone coming to the front: what it covers is its call's backdrop */
-	if (toplevel && toplevel != previous && toplevel->xdg_toplevel->app_id &&
-			!strcmp(toplevel->xdg_toplevel->app_id, "ztphone")) {
+	if (toplevel && toplevel != previous && over_lock_app(toplevel)) {
 		server->call_behind = previous;
 	}
 	wl_list_for_each(t, &server->toplevels, link) {
@@ -11318,8 +11326,7 @@ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel
 	if (toplevel != previous) {
 		perf_focus(toplevel);
 	}
-	if (toplevel && server->call_over_lock && toplevel->xdg_toplevel->app_id &&
-			!strcmp(toplevel->xdg_toplevel->app_id, "ztphone") && !retro_on(server)) {
+	if (server->call_over_lock && over_lock_app(toplevel) && !retro_on(server)) {
 		/* A call: Start (or the app) stays where it is, under the call's
 		 * backdrop, and the call's window is shown flat over it: its panels
 		 * flip in by themselves (the owner, 2026-11-21: not Start's
@@ -12890,8 +12897,8 @@ static void launch_cmd(struct zt_server *server, const char *cmd) {
 /* Start a helper and do not wait for it: nothing here may block a frame. */
 static void run_detached(const char *program, const char *a1, const char *a2, const char *a3) {
 	/* nested, these would act on the desktop (nmcli, wpctl, systemctl reboot,
-	 * pacman…); only the app list's own helper runs */
-	if (g_nested && strcmp(program, "ztapps") != 0) {
+	 * pacman…); only the app list's own helper and the clock's run */
+	if (g_nested && strcmp(program, "ztapps") != 0 && strcmp(program, "ztos-alarm") != 0 && strcmp(program, "ztclock") != 0) {
 		wlr_log(WLR_INFO, "nested: not running %s %s", program, a1 ? a1 : "");
 		return;
 	}
@@ -13898,8 +13905,7 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 		 * covered comes back as it was, the backdrop gone in the same frame */
 		call_end_begin(server, false);
 	}
-	if (server->shown == toplevel && toplevel->xdg_toplevel->app_id &&
-			!strcmp(toplevel->xdg_toplevel->app_id, "ztphone")) {
+	if (server->shown == toplevel && over_lock_app(toplevel)) {
 		server->call_over_lock = false;
 		if (!strcmp(server->bd_app, "ztphone")) {
 			server->bd_app[0] = 0;	/* (the app asks again when it shows a call) */
@@ -16117,7 +16123,13 @@ static int idle_fired(void *data) {
 	if (server->poweroff_state != PO_OFF) {
 		return 0;
 	}
-	if (server->screen_timeout > 0) {
+	if (server->alarm_on) {		/* it can be seen for as long as it rings */
+		wl_event_source_timer_update(server->idle_timer, 15000);
+		return 0;
+	}
+	bool after_alarm = server->alarm_woke && server->locked;
+	server->alarm_woke = false;
+	if (server->screen_timeout > 0 || after_alarm) {
 		if (server->prox_blank) {	/* at the ear: no lock in the middle of a call */
 			wl_event_source_timer_update(server->idle_timer, 15000);
 			return 0;
@@ -17304,9 +17316,7 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 		p->role = ROLE_NONE;
 		return;
 	}
-	if (server->call_over_lock && server->shown && server->shown->mapped &&
-			server->shown->xdg_toplevel->app_id &&
-			!strcmp(server->shown->xdg_toplevel->app_id, "ztphone")) {
+	if (server->call_over_lock && server->shown && server->shown->mapped && over_lock_app(server->shown)) {
 		double sx, sy;
 		struct wlr_surface *surface = surface_at(server, x, y, &sx, &sy);
 		if (surface) {
@@ -19520,6 +19530,33 @@ static void ctl_command(struct zt_server *server, char *line) {
 				damage(server);
 			}
 		}
+	} else if (!strcmp(line, "alarm_screen")) {
+		/* an alarm or timer rings: the screen on, and its window over the lock */
+		server->alarm_on = true;
+		server->alarm_woke = !server->screen_on;
+		motion_lease(now_ms() + 1500);
+		if (!server->screen_on) screen_set(server, true);
+		activity(server);
+		server->call_behind = server->shown;
+		server->call_over_lock = true;
+		draw_status(server);
+		struct zt_toplevel *t, *open = NULL;
+		wl_list_for_each(t, &server->toplevels, link) {
+			const char *id = t->xdg_toplevel->app_id;
+			if (t->mapped && id && !strcmp(id, "ztalarm")) open = t;
+		}
+		if (open) show_toplevel(server, open);
+		else run_detached("ztclock", "--ring", NULL, NULL);
+		damage(server);
+	} else if (!strcmp(line, "alarm_screen end")) {
+		/* answered, or given up on: its window goes by itself (the unmap brings
+		 * back what it covered), and the screen if the alarm switched it on */
+		server->alarm_on = false;
+		if (!call_front(server) && !server->ringing) call_end_begin(server, false);
+		if (server->alarm_woke && server->locked && server->screen_on && server->idle_timer) {
+			server->idle_armed_ms = 0;	/* (a touch from now on sets the usual time) */
+			wl_event_source_timer_update(server->idle_timer, 8000);
+		} else server->alarm_woke = false;
 	} else if (!strcmp(line, "call_screen end")) {
 		/* the phone shows "call ended", flips its panels out and goes: what
 		 * it covered comes back when its window does (the unmap); at once
@@ -20150,6 +20187,13 @@ static bool hardware_nav_keys(void) {
 /* A press of power or volume down while a call rings (see keyboard_handle_key):
  * passed to ztphone, true if taken */
 static bool ringing_key(struct zt_server *server, uint32_t keycode) {
+	/* any of the side keys puts an alarm off, also before its window is there */
+	if (server->alarm_on && server->screen_on &&
+			(keycode == KEY_POWER || keycode == KEY_VOLUMEDOWN || keycode == KEY_VOLUMEUP)) {
+		wlr_log(WLR_INFO, "alarm: put off by a key");
+		run_detached("ztos-alarm", "snooze", NULL, NULL);
+		return true;
+	}
 	if (!server->ringing || !call_front(server) || (keycode != KEY_POWER && keycode != KEY_VOLUMEDOWN)) {
 		return false;
 	}
@@ -21596,8 +21640,7 @@ static void bar_layer(struct zt_server *server, int k, bool hit, bool frosted, G
  * flips its own panels in and out, as the Lumia's PhoneShellUI does) */
 static struct zt_toplevel *call_front(struct zt_server *server) {
 	struct zt_toplevel *t = server->shown;
-	if (server->call_over_lock && t && t->mapped && t->xdg_toplevel->app_id &&
-			!strcmp(t->xdg_toplevel->app_id, "ztphone") && !retro_on(server)) {
+	if (server->call_over_lock && t && t->mapped && over_lock_app(t) && !retro_on(server)) {
 		return t;
 	}
 	return NULL;
