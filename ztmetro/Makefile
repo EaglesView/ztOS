@@ -377,6 +377,13 @@ check-lock-media: xdg-shell-protocol.h
 		-o /tmp/ztmetro-lock-media-test tests/lock-media.c $(SHELL_TEST_LINK)
 	/tmp/ztmetro-lock-media-test
 
+.PHONY: check-bluetooth
+check-bluetooth: xdg-shell-protocol.h
+	python3 tests/bluetooth-state.py
+	$(CC) -O0 -g $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) \
+		-o /tmp/ztmetro-bluetooth-test tests/bluetooth-banner.c $(SHELL_TEST_LINK)
+	/tmp/ztmetro-bluetooth-test $(PICTURES)
+
 .PHONY: check-auth
 check-auth: xdg-shell-protocol.h
 	$(CC) -O0 -g $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) \

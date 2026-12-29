@@ -26,6 +26,14 @@ Phone details are for the Galaxy S9 (starlte) unless an entry says otherwise.
   search by itself while a device is connected.
 - OnePlus 6: `ztos-bt-recover` brings Bluetooth back when the chip's serial port hangs. See
   `devices/oneplus-enchilada/bluetooth/README.md`, with the kernel patch (not yet run).
+- **Earbuds in the shell.** The volume banner shows the charge of the earbuds in
+  use; its output row opens to left, right and case, noise control, and the other
+  outputs to play on (it used to step to the next one). A banner shows the levels
+  when a device connects, over the lock screen too, and one notice per charge says
+  that a side is at 20 %. Settings > Bluetooth has a page per device.
+- **Taps on earbuds and headset buttons** play, pause and skip: the shell takes the
+  media keys and starts BlueZ's `mpris-proxy`. For the soundcore Liberty 4 NC, a
+  switch on its page makes three taps change the volume.
 - ztMETRO ALPHA Desktop Release (`ztmetro-desktop-alpha-1`): the shell with
   Desktop Mode as a session on x86-64 Arch Linux, installed with
   `curl -fsSL https://ztos.online/desktop/install.sh | sh` (`--uninstall` takes
