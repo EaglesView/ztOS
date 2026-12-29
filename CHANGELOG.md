@@ -21,6 +21,11 @@ Phone details are for the Galaxy S9 (starlte) unless an entry says otherwise.
   own, `ztos-alarmd`, keeps the alarms and rings, so they do not depend on the app
   being open. Alarms have their own volume, ring through the speaker also on silent,
   and show over the lock screen; the side keys snooze. See `ztmetro/clock/README.md`.
+- Bluetooth: Settings shows the battery of each earbud and of the case, and switches the
+  noise control, on the soundcore Liberty 4 NC. Pairings are kept, and the phone does not
+  search by itself while a device is connected.
+- OnePlus 6: `ztos-bt-recover` brings Bluetooth back when the chip's serial port hangs. See
+  `devices/oneplus-enchilada/bluetooth/README.md`, with the kernel patch (not yet run).
 - ztMETRO ALPHA Desktop Release (`ztmetro-desktop-alpha-1`): the shell with
   Desktop Mode as a session on x86-64 Arch Linux, installed with
   `curl -fsSL https://ztos.online/desktop/install.sh | sh` (`--uninstall` takes
