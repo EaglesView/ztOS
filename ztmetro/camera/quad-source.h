@@ -32,7 +32,7 @@
 #include <arm_neon.h>
 #endif
 
-#define Q_BUFS 4
+#define Q_BUFS		8
 #define Q_MERGE 6		/* frames a photo is made of */
 #define Q_MERGE_FULL 4		/* of the main sensor's full 16 MP: they take 88 ms each */
 #define Q_SHORT 8		/* and one this much darker, for what is too bright in them */
@@ -101,9 +101,14 @@ static struct {
 	int nbuf;
 	uint16_t *bin;		/* the newest frame, at 4 x the sensor's scale */
 	size_t room;
-	uint32_t seq, drawn;
+	uint32_t seq, drawn, filmed;
+	bool behind;		/* a video's frame is with the GPU, to be fetched */
+	int64_t behind_when;
 	uint32_t got, since;	/* frames since the start, and when the last one or the start was */
 	int tries;
+	int64_t when;		/* the middle of the newest frame's exposure: ns, CLOCK_MONOTONIC */
+	unsigned skipped;	/* frames the sensor made that did not get here */
+	double shown;		/* video: the zoom on its way to where it is wanted */
 	int lines, settle, calm;	/* calm: frames since the exposure last had to change */
 	double again, k;	/* k: what the GPU multiplies by */
 	double lum;		/* log-mean green per line and gain */
@@ -111,9 +116,9 @@ static struct {
 	double peak;		/* the brightest of the frame, 1 is the sensor's end */
 	double mean[3], warm;
 	bool warm_set;
-	unsigned tex, mid, out, fbo, small, fbo2;
+	unsigned tex, mid, out, fbo, small, fbo2, film, planes[2];
 	int tw, th;		/* the textures' size */
-	int prog, green, fin;
+	int prog, green, fin, nv12, plain;
 	struct {
 		enum af_state state;
 		int pos, wait, from, to, step;	/* of the lens; frames to let go by; the sweep */
@@ -121,7 +126,7 @@ static struct {
 		int best_pos, n, off;
 		bool weak;	/* nothing there to focus on */
 	} af;
-} quad = { .cam = quad_cams, .w = 2328, .h = 1724, .zoom = 1, .fd = -1, .sub = -1, .lens = -1,
+} quad = { .cam = quad_cams, .w = 2328, .h = 1724, .zoom = 1, .shown = 1, .fd = -1, .sub = -1, .lens = -1,
 	.again = 1, .k = 1, .lines = 3542, .lift = 1, .peak = 1, .af = { .x = .5, .y = .5 } };
 
 /* of the camera in use */
@@ -135,6 +140,12 @@ static struct {
 #define Q_LINES_DIM (quad.cam->lines_dim)
 #define Q_FLICKER (1 / 120. / quad.cam->line)	/* whole periods of 60 Hz light show no bands */
 #define Q_AGAIN_MAX (quad.cam->again_max)
+
+/* Video keeps the sensor's 30 frames a second whatever the light: no exposure is longer
+ * than one, gain makes up for it, and the noise stays. The zoom is all from the half-size
+ * read-out, since changing over takes the picture away for a moment. */
+#define Q_FILM (ui.mode == MODE_VIDEO)
+#define Q_TALL (16 / 9.)	/* a video's shape; a photo is all of the frame */
 
 /* ---- the kernel's side ---- */
 
@@ -205,6 +216,7 @@ static void quad_close(void) {
 		quad.lens = -1;
 	}
 	if (quad.fd >= 0) {
+		zmc_watch_fd(quad.fd, NULL, NULL);
 		int type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 		ioctl(quad.fd, VIDIOC_STREAMOFF, &type);
 		for (int i = 0; i < quad.nbuf; i++) {
@@ -299,7 +311,8 @@ static bool quad_route(int media) {
 /* What of the frame the zoom leaves. Steps of four keep the colours in place. */
 static void quad_window(void) {
 	const struct quad_cam *c = quad.cam;
-	int w = (int)(c->fw / quad.zoom) / 16 * 16;
+	quad.shown = Q_FILM && fabs(quad.zoom - quad.shown) > 0.004 ? quad.shown + (quad.zoom - quad.shown) * 0.3 : quad.zoom;
+	int w = (int)(c->fw / quad.shown) / 16 * 16;
 	w = w > c->mw ? c->mw / 8 * 8 : w;
 	int h = (int)((double)w * c->fh / c->fw) / 4 * 4;
 	if (h > c->mh) {
@@ -316,6 +329,7 @@ static void quad_window(void) {
 }
 
 static void quad_plan(int *lines, double *again, double *k);
+static void quad_ready(int fd, void *data);	/* ztcamera.c: there is a frame */
 
 /* keep: another way to read the same sensor, so light, white and focus stay */
 static bool quad_open(enum quad_mode mode, bool keep) {
@@ -396,6 +410,7 @@ static bool quad_open(enum quad_mode mode, bool keep) {
 	}
 	quad.got = 0;
 	quad.since = zmc_now_ms();
+	zmc_watch_fd(quad.fd, quad_ready, NULL);
 	if (!keep) {
 		quad.seq = quad.drawn = 0;
 		quad.tries = 0;
@@ -479,7 +494,8 @@ static void quad_plain_rows(const uint8_t *in, size_t stride, uint16_t *out, int
 	}
 }
 
-/* The newest frame into to; false if none came within wait ms. */
+/* The newest frame into to; false if none came within wait ms. For a video the next one:
+ * those that wait in line while the app is busy belong in it too. */
 static bool quad_take(uint16_t *to, int wait) {
 	int got = -1;
 	for (;;) {
@@ -501,6 +517,15 @@ static bool quad_take(uint16_t *to, int wait) {
 			quad_queue((unsigned)got);
 		}
 		got = (int)b.index;
+		/* The time is that of the last row's arrival. (The driver's count leaves out the
+		 * frames it had no buffer for: only the time tells.) */
+		int64_t before = quad.when;
+		quad.when = b.timestamp.tv_sec * 1000000000LL + b.timestamp.tv_usec * 1000LL -
+			(int64_t)((Q_SH + quad.lines) * 0.5e9 * Q_LINE);
+		if (ui.recording) {
+			quad.skipped += quad.when - before > 50000000 ? (unsigned)((quad.when - before) / 33333333.) : 0;
+			break;
+		}
 	}
 	if (got < 0) {
 		return false;
@@ -529,19 +554,20 @@ static void quad_plan(int *lines, double *again, double *k) {
 	static const double shutter[10] = { 0, 4, 1, 1 / 4., 1 / 15., 1 / 30., 1 / 125., 1 / 500., 1 / 2000., 1 / 8000. };
 	double ev = exp2((ui.ctl[4] - 6) * 0.5);
 	double need = 0.145 * quad.lift * ev / fmax(quad.lum, 1e-9);	/* lines x gain x k */
-	double l, g;
+	double l, g, most = Q_FILM ? fmin(Q_LINES, 1 / 30. / Q_LINE) : Q_LINES_DIM;
 	if (ui.ctl[3]) {
-		l = shutter[ui.ctl[3]] / Q_LINE;
+		l = fmin(shutter[ui.ctl[3]] / Q_LINE, Q_FILM ? most : 1e9);
 		g = need / 1.3 / l;
 	} else if (ui.ctl[2]) {
-		l = fmin(need / (100 << (ui.ctl[2] - 1)) * 100, Q_LINES_DIM);
+		l = fmin(need / (100 << (ui.ctl[2] - 1)) * 100, most);
 		g = 1;
 	} else {
-		l = fmin(need / 1.3, Q_LINES);
+		l = fmin(need / 1.3, fmin(Q_LINES, most));
 		if (need / 1.3 > Q_LINES * quad.cam->again_fast) {
-			l = fmin(need / 1.3 / quad.cam->again_fast, Q_LINES_DIM);
+			l = fmin(need / 1.3 / quad.cam->again_fast, most);
 		}
-		if (l >= Q_FLICKER) {
+		/* (a video's longest is as good as four periods) */
+		if (l >= Q_FLICKER && !(Q_FILM && l >= most * 0.99)) {
 			l = floor(l / Q_FLICKER) * Q_FLICKER;
 		}
 		g = need / 1.3 / l;
@@ -777,7 +803,7 @@ static void quad_focus(const uint16_t *f) {
 		}
 		/* something else is there now */
 		quad.af.off = s < 0.45 * quad.af.base || s > 2.5 * quad.af.base ? quad.af.off + 1 : 0;
-		if (quad.af.off > 12) {
+		if (quad.af.off > 12 && !ui.recording) {	/* no hunting in a video: there a tap asks */
 			quad_focus_start(0.5, 0.5);
 		}
 		break;
@@ -790,9 +816,9 @@ static bool quad_poll(void) {
 	}
 	/* the way to read the main sensor that suits the zoom, once the finger rests */
 	uint32_t now = zmc_now_ms();
-	if (quad.got && quad.mode == QUAD_MAIN && quad.zoom >= Q_CLOSER && now - quad.zoom_at > 250) {
+	if (quad.got && quad.mode == QUAD_MAIN && !Q_FILM && quad.zoom >= Q_CLOSER && now - quad.zoom_at > 250) {
 		quad_open(QUAD_MAIN_CLOSE, true);
-	} else if (quad.got && quad.mode == QUAD_MAIN_CLOSE && quad.zoom < Q_WIDER) {
+	} else if (quad.got && quad.mode == QUAD_MAIN_CLOSE && (Q_FILM || quad.zoom < Q_WIDER)) {
 		quad_open(QUAD_MAIN, true);
 	}
 	quad_window();
@@ -906,8 +932,27 @@ static bool quad_gl(void) {
 	quad.prog = p;
 	quad.fin = f;
 	quad.green = g;
-	GLuint t[4], b[2];
-	glGenTextures(4, t);
+	/* a video's picture as the encoder takes it, NV12 of BT.709: four numbers to a pixel,
+	 * first all of the light, then the colour of each 2x2 */
+	static const char fn[] =
+		"precision highp float; uniform sampler2D frame; uniform vec2 size;"
+		"vec3 at(float x,float y){ return texture2D(frame,vec2(x,y)/size).rgb; }"
+		"float Y(vec3 c){ return dot(c,vec3(.18259,.61423,.06201))+.06275; }"
+		"vec2 C(vec3 c){ return vec2(dot(c,vec3(-.10064,-.33857,.43922)),dot(c,vec3(.43922,-.39894,-.04027)))+.50196; }"
+		"void main(){ vec2 p=floor(gl_FragCoord.xy); float x=p.x*4.;"
+		" if(p.y<size.y){ float y=p.y+.5;"
+		"  gl_FragColor=vec4(Y(at(x+.5,y)),Y(at(x+1.5,y)),Y(at(x+2.5,y)),Y(at(x+3.5,y))); }"
+		" else{ float y=(p.y-size.y)*2.+1.;"
+		"  gl_FragColor=vec4(C(at(x+1.,y)),C(at(x+3.,y))); } }";
+	quad.nv12 = (int)raw_program(vs, fn);
+	static const char fp[] =
+		"precision highp float; varying vec2 uv; uniform sampler2D frame; void main(){ gl_FragColor=texture2D(frame,uv); }";
+	quad.plain = (int)raw_program(vs, fp);
+	GLuint t[7], b[2];
+	glGenTextures(7, t);
+	quad.film = t[4];
+	quad.planes[0] = t[5];
+	quad.planes[1] = t[6];
 	quad.mid = t[3];
 	glGenFramebuffers(2, b);
 	quad.tex = t[0];
@@ -1014,8 +1059,11 @@ static void quad_finish(int frames) {
 }
 
 /* How high the picture is on the screen, and how wide, 1 being all of it */
+static double quad_side(void) {	/* how much of the picture's width a video has */
+	return Q_FILM ? fmin(1, Q_W / Q_TALL / Q_H) : 1;
+}
 static void quad_extent(double *x, double *y) {
-	double tall = (double)zmc.width * Q_W / Q_H / zmc.height;
+	double tall = (double)zmc.width * Q_W / (Q_H * quad_side()) / zmc.height;
 	*y = fmin(1, tall);
 	*x = fmin(1, 1 / tall);
 }
@@ -1026,7 +1074,7 @@ static bool quad_place(double px, double py, double *fx, double *fy) {
 	quad_extent(&x, &y);
 	double u = (px / zmc.width - 0.5) / x + 0.5, v = (py / zmc.height - 0.5) / y + 0.5;
 	*fx = v;
-	*fy = 1 - u;
+	*fy = 0.5 - (u - 0.5) * quad_side();
 	return u >= 0 && u <= 1 && v >= 0 && v <= 1;
 }
 
@@ -1044,10 +1092,15 @@ static void quad_draw(void) {
 		glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)h.fbo);
 		glViewport(h.vp[0], h.vp[1], h.vp[2], h.vp[3]);
 	}
+	bool done = false;
 	if (zmc.style == ZMC_STYLE_DOTMATRIX && raw_gl()) {
 		glUseProgram(raw.disp);
 		glBindTexture(GL_TEXTURE_2D, quad.out);
 		glUniform1f(raw.d_pitch, (float)(zmg_dot_pitch * zmc.scale));
+	} else if (quad.plain && quad.filmed == quad.seq) {
+		glUseProgram((GLuint)quad.plain);	/* the video has it finished already */
+		glBindTexture(GL_TEXTURE_2D, quad.film);
+		done = true;
 	} else {
 		quad_finish(1);
 	}
@@ -1059,8 +1112,10 @@ static void quad_draw(void) {
 	double ex, ey;
 	quad_extent(&ex, &ey);
 	const float x = (float)ex, y = (float)ey, top = quad.mode == QUAD_FRONT ? 1 : 0;
-	const float q[16] = { -x, y, top, 1, x, y, top, 0, -x, -y, 1 - top, 1, x, -y, 1 - top, 0 };
-	quad_quad(q);
+	const float a = (float)(0.5 + quad_side() / 2), b = 1 - a;
+	const float q[16] = { -x, y, top, a, x, y, top, b, -x, -y, 1 - top, a, x, -y, 1 - top, b };
+	const float f[16] = { -x, y, 0, 0, x, y, 1, 0, -x, -y, 0, 1, x, -y, 1, 1 };
+	quad_quad(done ? f : q);
 	quad_release(&h);
 }
 
@@ -1418,4 +1473,61 @@ static void quad_to_frame(void) {
 		src.rev++;
 	}
 	quad_release(&h);
+}
+
+/* The newest frame as a video's: NV12, w x h, upright. What comes out is the one before
+ * it, and when that was: waiting for the GPU to finish the newest would cost more time
+ * than a frame has. to may be NULL; quad.behind says whether there is one to fetch. */
+static bool quad_film(uint8_t *to, int w, int h, int64_t *when) {
+	if (!quad.seq || !quad_gl() || !quad.nv12) {
+		return false;
+	}
+	struct quad_held was = quad_hold();
+	if (quad.drawn != quad.seq) {
+		quad_develop(quad.bin, 4, 1, quad.peak);
+		quad.drawn = quad.seq;
+	}
+	static int fw, fh, turn;
+	if (fw != w || fh != h) {
+		fw = w;
+		fh = h;
+		const struct { unsigned tex; int w, h; } t[3] = { { quad.film, w, h },
+			{ quad.planes[0], w / 4, h * 3 / 2 }, { quad.planes[1], w / 4, h * 3 / 2 } };
+		for (int i = 0; i < 3; i++) {
+			glBindTexture(GL_TEXTURE_2D, t[i].tex);
+			raw_tex_params(GL_LINEAR);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, t[i].w, t[i].h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		}
+	}
+	glBindFramebuffer(GL_FRAMEBUFFER, quad.fbo2);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, quad.film, 0);
+	bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+	glViewport(0, 0, w, h);
+	quad_finish(1);
+	const float top = quad.mode == QUAD_FRONT ? 1 : 0, half = (float)quad_side() / 2;
+	const float l = top > 0 ? 0.5f - half : 0.5f + half, r = 1 - l;
+	const float q[16] = { -1, -1, top, l, 1, -1, top, r, -1, 1, 1 - top, l, 1, 1, 1 - top, r };
+	quad_quad(q);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, quad.planes[turn], 0);
+	ok = ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+	glViewport(0, 0, w / 4, h * 3 / 2);
+	glUseProgram((GLuint)quad.nv12);
+	glBindTexture(GL_TEXTURE_2D, quad.film);
+	glUniform2f(glGetUniformLocation(quad.nv12, "size"), (float)w, (float)h);
+	static const float all[16] = { -1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1, 1, 1, 1, 1 };
+	quad_quad(all);
+	glFlush();
+	quad.filmed = quad.seq;
+	turn = !turn;
+	bool got = quad.behind && to;
+	if (got) {
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, quad.planes[turn], 0);
+		glPixelStorei(GL_PACK_ALIGNMENT, 4);
+		glReadPixels(0, 0, w / 4, h * 3 / 2, GL_RGBA, GL_UNSIGNED_BYTE, to);
+		*when = quad.behind_when;
+	}
+	quad.behind = ok;
+	quad.behind_when = quad.when;
+	quad_release(&was);
+	return got && glGetError() == GL_NO_ERROR;
 }

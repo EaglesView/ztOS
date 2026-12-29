@@ -133,6 +133,83 @@ static void test_quad(void) {
 }
 
 /* The rear cameras: other sizes, zoom, focus. */
+/* Video: whatever the light no exposure is longer than a 30th, gain takes over, and
+ * what comes out is as bright as a photo's would be. */
+static void test_film_exposure(void) {
+	const struct { double zoom, shown, lum, lift; } was = { quad.zoom, quad.shown, quad.lum, quad.lift };
+	quad.lift = 1;
+	for (int m = 0; m < 5; m++) {
+		quad.cam = &quad_cams[m];
+		for (double lum = 1e-7; lum < 1e-1; lum *= 1.3) {
+			int lines;
+			double again, k;
+			quad.lum = lum;
+			ui.mode = MODE_VIDEO;
+			quad_plan(&lines, &again, &k);
+			assert(lines * Q_LINE <= 1 / 30. + 1e-6 && lines <= Q_LINES);
+			assert(again >= 1 && again <= Q_AGAIN_MAX && k >= 1 && k <= 10);
+			double need = 0.145 / lum;
+			if (k > 1.01 && k < 9.99) assert(fabs(lines * again * k / need - 1) < 0.01 + 1.0 / lines);
+			ui.ctl[3] = 1;		/* a dial at 4 seconds does not slow it down either */
+			quad_plan(&lines, &again, &k);
+			assert(lines * Q_LINE <= 1 / 30. + 1e-6);
+			ui.ctl[3] = 0;
+		}
+	}
+	/* the zoom goes there in small steps, and arrives */
+	quad.cam = &quad_cams[QUAD_MAIN];
+	quad.zoom = quad.shown = 1;
+	quad_window();
+	quad.zoom = 4;
+	int steps = 0, w = quad.w;
+	for (; quad.shown != quad.zoom && steps < 60; steps++) {
+		quad_window();
+		assert(quad.w <= w);
+		w = quad.w;
+	}
+	assert(steps > 5 && steps < 60);
+	ui.mode = MODE_PHOTO;
+	quad.zoom = was.zoom;
+	quad.shown = was.shown;
+	quad.lum = was.lum;
+	quad.lift = was.lift;
+	quad_window();
+}
+
+#if HAVE_X264
+/* a second and a half of made-up frames, one of them missing: a whole file, its times kept */
+static void test_recorder(const char *dir) {
+	char path[400];
+	snprintf(path, sizeof(path), "%s/test.mp4", dir);
+	assert(rec_begin(path));
+	assert(!rec_begin(path));
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	int64_t now = t.tv_sec * 1000000000LL + t.tv_nsec;
+	unsigned made = 0;
+	for (int i = 0; i < 45; i++) {
+		uint8_t *to = i == 20 ? NULL : rec_room();
+		if (to) {
+			memset(to, 40 + i, REC_W * REC_H);
+			memset(to + REC_W * REC_H, 128, REC_W * REC_H / 2);
+			rec_filled(now + i * 33333333LL);
+			made++;
+		}
+		usleep(33333);
+	}
+	rec_end();
+	assert(rec_over(true) && !rec.failed && !rec_over(true));
+	assert(made == 44 && rec.lost == 0);
+	assert(rec.last > 1300000 && rec.last < 1700000);
+	int fd = open(path, O_RDONLY);
+	uint8_t head[12];
+	assert(fd >= 0 && read(fd, head, 12) == 12 && !memcmp(head + 4, "ftyp", 4));
+	assert(lseek(fd, 0, SEEK_END) > 2000);
+	close(fd);
+	unlink(path);
+}
+#endif
+
 static void test_rear(void) {
 	/* a plain frame, ten bits packed in fives, from the window on */
 	quad.cam = &quad_cams[QUAD_MAIN_CLOSE];
@@ -234,10 +311,14 @@ static void test_rear(void) {
 int main(void) {
 	test_quad();
 	test_rear();
+	test_film_exposure();
 	assert(ui.ctl[4] == 6); /* startup must be zero EV, not -3 EV */
 	char temp[] = "/tmp/ztcamera-check-XXXXXX";
 	assert(mkdtemp(temp));
 	snprintf(roll_dir, sizeof(roll_dir), "%s", temp);
+#if HAVE_X264
+	test_recorder(temp);
+#endif
 	char replay[320];
 	snprintf(replay, sizeof(replay), "%s/fixture.yuyv", temp);
 	int fd = open(replay, O_WRONLY | O_CREAT | O_EXCL, 0600);

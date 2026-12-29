@@ -5,3 +5,5 @@ bluez bluez-utils bluez-deprecated-tools modemmanager
 # the cameras: libcamera's simple pipeline and software ISP, and the GStreamer
 # element ztcamera's SDM845 backend uses
 libcamera libcamera-ipa libcamera-tools gst-plugin-libcamera
+# its videos: H.264 on the processor, AAC and the microphone
+x264 gst-plugins-good gst-plugins-bad

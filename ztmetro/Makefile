@@ -79,8 +79,12 @@ APP_LIBS = $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(APP_PKGS)) $(IAL_LIBS)
 GST_CFLAGS := $(shell pkg-config --exists gstreamer-1.0 gstreamer-app-1.0 2>/dev/null && \
 	echo "$$(pkg-config --cflags gstreamer-1.0 gstreamer-app-1.0) -DHAVE_GSTREAMER=1")
 GST_LIBS := $(shell pkg-config --libs gstreamer-1.0 gstreamer-app-1.0 2>/dev/null)
-camera/ztcamera: camera/ztcamera.c camera/raw-source.h camera/quad-source.h $(CORE_DEPS)
-	$(APP_BUILD) $(GST_CFLAGS) -o $@ camera/ztcamera.c $(CORE) $(APP_LIBS) $(GST_LIBS)
+# MP4 video needs x264 as well
+X264_CFLAGS := $(shell pkg-config --exists x264 gstreamer-1.0 gstreamer-app-1.0 2>/dev/null && \
+	echo "$$(pkg-config --cflags x264) -DHAVE_X264=1")
+X264_LIBS := $(shell pkg-config --libs x264 2>/dev/null)
+camera/ztcamera: camera/ztcamera.c camera/raw-source.h camera/quad-source.h camera/recorder.h $(CORE_DEPS)
+	$(APP_BUILD) $(GST_CFLAGS) $(X264_CFLAGS) -o $@ camera/ztcamera.c $(CORE) $(APP_LIBS) $(GST_LIBS) $(X264_LIBS)
 
 # the passcode daemon (root) and its tool; Settings and the shell speak to it
 # through passcoded/passcode-proto.h

@@ -51,6 +51,14 @@ All three work in ztCamera (see `ztmetro/camera/README.md`). The overlay's udev 
 gives the camera the flash LEDs and cuts the lens motors' power at once, without which
 half of the main sensor's starts give no picture.
 
+Video is encoded on the processor. Leave the phone's own encoder (`/dev/video12`, venus)
+alone on kernel 7.1-rc1: two test encodes ended in a firmware crash, `arm-smmu` faults and
+a system that hung even as it powered off.
+
+The microphone needs both of the overlay's sound files: `HiFi.conf` puts each codec port
+with its own stream (else recordings are silent after a boot), and the wireplumber rule
+records in 16 bits (else they are loud noise).
+
 ## OnePlus 6 motion sensors
 
 The optional [ztos-sdsp.service](ztos-sdsp.service) serves files to the sensor

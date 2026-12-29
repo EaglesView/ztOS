@@ -14,9 +14,9 @@
  *   - a raw YUYV file replayed in a loop (--replay FILE [--size WxH] [--rate]);
  *   - any /dev/videoN that exists (--device), through the ordinary V4L2 mmap
  *     streaming path, waiting for the day a sensor driver lands.
- * Photos go to ~/Pictures/ztCamera as JPEGs. Video records the frames the
- * viewfinder shows, raw (bgra, s=<w>x<h>); ffmpeg -f rawvideo turns them into
- * anything else.
+ * Photos go to ~/Pictures/ztCamera as JPEGs, and the OnePlus 6's videos as MP4 with
+ * sound (recorder.h). From any other source video is still the frames the viewfinder
+ * shows, raw (bgra, s=<w>x<h>); ffmpeg -f rawvideo turns them into anything else.
  *
  * Nothing here draws a window or handles a finger: ZrnMetroCore does. The
  * viewfinder is a texture quad drawn over the black page every frame, the
@@ -147,6 +147,9 @@ static const char *device_path;
 static void note(const char *fmt, ...);
 #include "raw-source.h"
 #include "quad-source.h"
+#if HAVE_X264
+#include "recorder.h"
+#endif
 
 /* ---- the flash LEDs, which a udev rule gives to group video ---- */
 
@@ -1029,10 +1032,50 @@ static void save_finish(void) {
 	note("saved %s", strrchr(save.path, '/') + 1);
 }
 
+#if HAVE_X264
+/* the file is whole, or never will be */
+static void film_finish(bool wait) {
+	if (!rec_over(wait)) {
+		return;
+	}
+	struct stat st;
+	bool ok = !rec.failed && stat(rec.path, &st) == 0;
+	fprintf(stderr, "ztcamera: video: %u frames, %u the encoder missed, %u the app missed, sound %s, %s\n",
+		rec.in, rec.lost, quad.skipped, rec.sound ? "on" : "off", ok ? "whole" : "failed");
+	if (ok) {
+		note("saved %s, %.1f MB%s", strrchr(rec.path, '/') + 1, st.st_size / 1048576.0, rec.sound ? "" : ", no sound");
+	} else {
+		note("the video could not be finished");
+	}
+	chrome_redraw_mark();
+}
+#endif
+
 static void record_start(void) {
 	time_t now = time(NULL);
 	struct tm tm;
 	localtime_r(&now, &tm);
+#if HAVE_X264
+	if (src.kind == SRC_QUAD) {
+		if (rec.on) {
+			note("still finishing the last video");
+			return;
+		}
+		snprintf(ui.rec_path, sizeof(ui.rec_path), "%s/VID_%02d%02d%02d_%02d%02d%02d.mp4",
+			roll_dir, tm.tm_year % 100, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+		if (!rec_begin(ui.rec_path)) {
+			note("cannot record video");
+			return;
+		}
+		quad.skipped = 0;
+		quad.behind = false;
+		ui.recording = true;
+		ui.rec_start = zmc_now_ms();
+		zmc_haptic("heavy");
+		chrome_redraw_mark();
+		return;
+	}
+#endif
 	snprintf(ui.rec_path, sizeof(ui.rec_path), "%s/VID_%02d%02d%02d_%02d%02d%02d.bgra",
 		roll_dir, tm.tm_year % 100, tm.tm_mon + 1, tm.tm_mday,
 		tm.tm_hour, tm.tm_min, tm.tm_sec);
@@ -1053,6 +1096,15 @@ static void record_stop(const char *why) {
 		return;
 	}
 	ui.recording = false;
+#if HAVE_X264
+	if (rec.on) {
+		rec_end();
+		zmc_haptic("click");
+		note("saving");
+		chrome_redraw_mark();
+		return;
+	}
+#endif
 	if (ui.rec_fd >= 0) {
 		close(ui.rec_fd);
 		ui.rec_fd = -1;
@@ -1073,6 +1125,20 @@ static void frame_arrived(void) {
 		ui.fps_clock = now;
 		chrome_redraw_mark();
 	}
+#if HAVE_X264
+	if (ui.recording && rec.on) {
+		if (rec.failed) {
+			record_stop(NULL);
+			return;
+		}
+		int64_t when;
+		uint8_t *to = rec_room();
+		if (quad_film(to, REC_W, REC_H, &when)) {
+			rec_filled(when);
+		}
+		return;
+	}
+#endif
 	if (ui.recording && now - ui.rec_last_write >= 1000 / REC_FPS) {
 		const uint8_t *data = cairo_image_surface_get_data(src.frame);
 		size_t left = (size_t)cairo_image_surface_get_stride(src.frame) * src.h;
@@ -1569,7 +1635,7 @@ static void chrome_draw(cairo_t *cr) {
 			"when one arrives, is driven through V4L2.",
 			"",
 			"photos: ~/Pictures/ztCamera (JPEG)",
-			"video: the raw frames, bgra, for ffmpeg",
+			"video: the same place (MP4)",
 		};
 		for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
 			zmc_text_centred(cr, lines[i], FONT_REGULAR, 12, zmc.width / 2, y);
@@ -1839,6 +1905,10 @@ static void source_cycle(void) {
 /* The other rear camera. It shows the same as the main one: this is for a lens of
  * its own, not for getting closer. */
 static void lens_toggle(void) {
+	if (ui.recording) {
+		note("stop recording before changing cameras");
+		return;
+	}
 	if (ui.front) {
 		note("the front has one camera");
 		return;
@@ -1859,9 +1929,12 @@ static void flash_next(void) {
 }
 
 static void zoom_to(double zoom) {
+	double was = quad.zoom;
 	quad.zoom = fmin(Q_ZOOM_MAX, fmax(1, zoom));
 	quad.zoom_at = zmc_now_ms();
-	chrome_redraw_mark();
+	if (lrint(was * 10) != lrint(quad.zoom * 10)) {	/* what the button says */
+		chrome_redraw_mark();
+	}
 }
 
 static void focus_at(double x, double y) {
@@ -1899,6 +1972,10 @@ static void aperture_toggle(void) {
 }
 
 static void facing_toggle(void) {
+	if (ui.recording && src.kind == SRC_QUAD) {
+		note("stop recording before changing cameras");
+		return;
+	}
 	static bool ir_parked;	/* IR has no picture yet: the test scene shows, the next tap is rear */
 	if (src.kind == SRC_RAW || ir_parked) {
 		/* rear, front, IR, each from the one before */
@@ -2209,6 +2286,27 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 
 static void v4l2_ready(int fd, void *data);
 
+/* A frame is taken when it comes and not when the clock next looks: the two are not
+ * quite the same speed, and a video would miss one now and then. */
+static void quad_ready(int fd, void *data) {
+	(void)fd;
+	(void)data;
+	if (!quad_poll()) {
+		return;
+	}
+#if HAVE_X264
+	if (ui.recording && !rec.on) {
+		quad_to_frame();
+	}
+#else
+	if (ui.recording) {
+		quad_to_frame();
+	}
+#endif
+	frame_arrived();
+	zmc_present();
+}
+
 static void tick(void) {
 	uint32_t now = zmc_now_ms();
 	static uint32_t last_scene;
@@ -2246,8 +2344,10 @@ static void tick(void) {
 			}
 		}
 	}
-	if (ui.recording && now - ui.rec_start >= 1000) {
-		chrome_redraw_mark();	/* the clock in the corner */
+	static uint32_t blink;		/* the clock and its dot; all the controls are drawn anew for it */
+	if (ui.recording && now / 600 != blink) {
+		blink = now / 600;
+		chrome_redraw_mark();
 	}
 	if (chrome_stale || ui.dial_anim > 0) {
 		zmc_present();
@@ -2255,6 +2355,9 @@ static void tick(void) {
 	if (now - last_scene >= FPS_MS - 8) {	/* the timer is a little early now and then */
 		last_scene = now;
 		save_finish();
+#if HAVE_X264
+		film_finish(false);
+#endif
 		if (src.kind == SRC_RAW) {
 			uint32_t was = raw.seq;
 			const char *why = raw_poll();
@@ -2268,12 +2371,7 @@ static void tick(void) {
 			if (ui.shooting && shot_ready()) {
 				capture_photo();
 			}
-			if (quad_poll()) {
-				if (ui.recording) {
-					quad_to_frame();
-				}
-				frame_arrived();
-			}
+			quad_ready(quad.fd, NULL);	/* also what restarts a camera that stopped */
 		} else if (src.kind == SRC_SCENE) {
 			scene_frame(now / 1000.0);
 			frame_arrived();
@@ -2488,6 +2586,9 @@ int main(int argc, char **argv) {
 	}
 	int status = zmc_run(&camera, 0);
 	record_stop(NULL);
+#if HAVE_X264
+	film_finish(true);
+#endif
 	source_stop();
 	return status;
 }

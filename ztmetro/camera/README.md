@@ -74,8 +74,24 @@ controls and hardware autofocus are not wired. Front/rear toggles select test
 fixtures only; real source switching uses the source menu or `--device`.
 
 Photos save full source frames (not the cropped portrait preview) as JPEG under
-`~/Pictures/ztCamera`. The thumbnail opens the newest photo. Video writes BGRA
-frames at up to 15 fps, without audio or a container, with a 48 MiB safety cap.
+`~/Pictures/ztCamera`. The thumbnail opens the newest photo.
+
+### Video on the OnePlus 6
+
+MP4: 1080x1920, H.264 at 16 Mbit/s and AAC, 30 frames a second from the rear and front
+cameras alike (`recorder.h`). It is built around the frame rate: no exposure is longer
+than a 30th, so a dim room is noisier and not slower. The zoom is smooth and all from
+the half-size read-out, because changing over takes the picture away for a moment; past
+about 1.2x there are fewer sensor pixels than the file has. Focus holds while recording
+and a tap asks for it anew. The file is written in pieces and made ordinary at the end,
+so one from a crash still plays. x264 on the processor makes it (about two of eight
+cores): the phone's own encoder (venus, kernel 7.1-rc1) crashed in a test and hung the
+system until a restart. Needs `x264`, `gst-plugins-good`, `-bad` (fdkaacenc) and
+PulseAudio's or PipeWire's server; without x264's headers video is as below.
+
+### Video from any other source
+
+BGRA frames at up to 15 fps, without audio or a container, with a 48 MiB safety cap.
 Disk errors stop recording. Convert with the dimensions of the selected source:
 
 ```sh
