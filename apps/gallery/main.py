@@ -8,7 +8,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QWidget
 
 from common import Gallery, count_of, counted, tr
-from grid import Cover, Grid, Pair
+from grid import Cover, Covers, Grid
 import library
 from library import Photo
 from viewer import Bar, Viewer
@@ -297,9 +297,7 @@ class Albums(ztos.Page):
         self.scroll_to(at)
 
     def _pairs(self, covers):
-        for i in range(0, len(covers), 2):
-            self.add(Pair(covers[i:i + 2]))
-            self.space(10)
+        self.add(Covers(covers))
 
 
 class Search(ztos.Page):

@@ -2,7 +2,7 @@
 id = "ca.ztos.gallery"
 name = "Gallery"
 caps = "GALLERY"
-version = "1.1.0"
+version = "1.2.0"
 entry = "main.py"
 icon = "icon.svg"
 description = "Photos, videos, albums, stickers and search, all on the phone"

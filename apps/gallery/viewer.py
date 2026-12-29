@@ -487,6 +487,7 @@ class Viewer(QWidget):
         self.asked: set = set()
         self.job = 0                # counts cut-outs: an answer to an old one is not wanted
         self.cut = None
+        self.across = False
         self.canvas = Canvas()
         self.canvas.setParent(self)
         self.bar = Bar(self)
@@ -567,6 +568,10 @@ class Viewer(QWidget):
             self.player.setGeometry(self.rect())
         self.canvas.setGeometry(self.rect())
         self.bar.setGeometry(0, self.height() - 80, self.width(), 80)
+        across = self.width() > self.height()
+        if across != self.across:       # sideways the photo has all of the screen, until a tap
+            self.across = across
+            self.bar.setVisible(not across or self.canvas.choosing or not self.canvas.lifted.isNull())
         self.bases.clear()
         self.asked.clear()
         self.present()

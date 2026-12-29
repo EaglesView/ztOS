@@ -68,7 +68,8 @@ class Grid(ztos._Pressable):
 
     def _lay(self):
         w = self.width()
-        cell = (w - GAP * (ACROSS - 1)) / ACROSS
+        across = max(ACROSS, round(w / 100))        # sideways more of them, not larger ones
+        cell = (w - GAP * (across - 1)) / across
         self.rows, self.heads, self.at_key = [], [], {}
         y, i, now = 0.0, 0, None
         while i < len(self.photos):
@@ -80,7 +81,7 @@ class Grid(ztos._Pressable):
                     now = name
                     y += HEAD
             n = i
-            while n < len(self.photos) and n - i < ACROSS and (not self.dated or month(self.photos[n].when) == now):
+            while n < len(self.photos) and n - i < across and (not self.dated or month(self.photos[n].when) == now):
                 self.at_key[self.photos[n].key] = QRectF(self.side + (n - i) * (cell + GAP), y, cell, cell)
                 n += 1
             self.rows.append((y, cell, i, n))
@@ -259,17 +260,27 @@ class Cover(ztos._Pressable):
         p.drawText(QRectF(0, side + 24, side, 18), Qt.AlignLeft | Qt.AlignVCenter, counted(self.photos))
 
 
-class Pair(QWidget):
-    """Two covers side by side."""
+class Covers(QWidget):
+    """Covers side by side: two, and more when the phone is held sideways."""
+    SPACE, UNDER = 12, 46
 
     def __init__(self, covers: list):
         super().__init__()
-        from PySide6.QtWidgets import QHBoxLayout
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(12)
+        self.covers = covers
         for c in covers:
-            row.addWidget(c, 1)
-        if len(covers) == 1:
-            row.addStretch(1)
-            covers[0].setFixedWidth(158)
+            c.setParent(self)
+        self._lay(328)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self._lay(event.size().width())
+
+    def _lay(self, w: int):
+        n = max(2, round(w / 170))
+        side = (w - self.SPACE * (n - 1)) // n
+        down = side + self.UNDER + 10
+        for i, c in enumerate(self.covers):
+            c.setFixedHeight(side + self.UNDER)
+            c.setGeometry(i % n * (side + self.SPACE), i // n * down, side, side + self.UNDER)
+        self.setFixedHeight(max(1, (len(self.covers) + n - 1) // n * down))

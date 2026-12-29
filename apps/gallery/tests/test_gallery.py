@@ -1,7 +1,7 @@
 import os, sys, tempfile, time, unittest
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT)); sys.dont_write_bytecode = True
+sys.path[:0] = [str(ROOT), str(ROOT.parents[1] / "sdk/runtime")]; sys.dont_write_bytecode = True
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter
@@ -91,6 +91,19 @@ class FilmTests(Case):
         p = self.home / "Pictures/bad.mp4"; p.parent.mkdir(); p.write_bytes(b"no"); library.Thumbs(self.home / "c")
         self.assertTrue(library.load(str(p)).isNull()); self.assertFalse(list((self.home / "c").iterdir()))
 
+
+class AcrossTests(Case):
+    def test_covers_find_their_places(self):
+        from PySide6.QtWidgets import QApplication, QWidget
+        app = QApplication.instance() or QApplication([])
+        import grid
+        c = grid.Covers([QWidget() for _ in range(5)])
+        for width, columns in ((328, 2), (658, 4)):
+            c.resize(width, 10); c._lay(width)
+            boxes = [w.geometry() for w in c.covers]
+            self.assertEqual(len({b.x() for b in boxes}), columns)
+            self.assertTrue(all(b.right() < width and b.bottom() < c.height() for b in boxes))
+            self.assertFalse(any(a.intersects(b) for i, a in enumerate(boxes) for b in boxes[:i]))
 
 class PixelTests(Case):
     def test_adjust(self):

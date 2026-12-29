@@ -15,3 +15,4 @@ The photos on the phone. Nothing leaves it.
     python3 build.py host --parts && python3 build.py models
     CLIP=build/search python3 tests/test_gallery.py        # on this computer
 - **videos** are among the photos, marked with their length. Tap one to play it: pause, ten seconds back or on, a bar to drag, sound on or off. Held sideways, picture and buttons turn. It needs `mpv` (libmpv) and `ffmpeg`, and decodes on the processor.
+- **sideways** it all lies across: more photos in a row, a photo alone on the whole screen until a tap, and the editor's tools beside the picture. The shell does the turning: `rotation = on`, or `rotation_apps = ztos.ca.ztos.gallery, ca.ztos.gallery` in its config for this app alone.

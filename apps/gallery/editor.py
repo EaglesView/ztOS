@@ -5,7 +5,7 @@ the original, which is never touched."""
 import ztos
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QTransform
-from PySide6.QtWidgets import QHBoxLayout, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QStackedWidget, QVBoxLayout, QWidget
 
 import library
 import pixels
@@ -252,15 +252,14 @@ class Editor(QWidget):
             base.scaled(most, most, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         self.change = Change()
         self.saving = False
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
+        self.across = None
+        self.outer = QGridLayout(self)
+        self.outer.setContentsMargins(0, 0, 0, 0)
+        self.outer.setSpacing(0)
         self.board = Board()
         self.board.framed.connect(lambda: setattr(self.change, "crop", QRectF(self.board.crop)))
-        outer.addWidget(self.board, 1)
         self.panel = QStackedWidget()
         self.panel.setFixedHeight(132)
-        outer.addWidget(self.panel)
 
         # light: four sliders, one at a time, and one that sets the first two
         light = QWidget()
@@ -301,8 +300,28 @@ class Editor(QWidget):
         self.bar.button("crop", "crop", tr("crop", "rogner"), lambda: self.go(2))
         self.bar.button("save", "save", tr("save", "enregistrer"), self.save)
         self.bar.only("light", "looks", "crop", "save")
-        outer.addWidget(self.bar)
+        self._place(False)
         self.go(0)
+
+    def _place(self, across: bool):
+        """The tools are under the photo, or beside it when the phone is held sideways."""
+        self.across, grid = across, self.outer
+        for w in (self.board, self.panel, self.bar):
+            grid.removeWidget(w)
+        grid.addWidget(self.board, 0, 0, 3 if across else 1, 1)
+        grid.addWidget(self.panel, 1, 1 if across else 0)
+        grid.addWidget(self.bar, 2, 1 if across else 0)
+        grid.setRowStretch(0, 1)
+        grid.setColumnStretch(0, 1)
+        for w in (self.panel, self.bar):
+            w.setMinimumWidth(330 if across else 0)
+            w.setMaximumWidth(330 if across else 16777215)
+
+    def resizeEvent(self, event):
+        across = self.width() > self.height()
+        if across != self.across:
+            self._place(across)
+        super().resizeEvent(event)
 
     @staticmethod
     def _centred(widget):
