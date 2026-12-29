@@ -55,7 +55,6 @@ static void gst_cam_close(void);
 
 #define FRAME_W		640
 #define FRAME_H		480
-#define CHROME_SCALE	4	/* the controls, at the screen's own pixels */
 #define DIAL_SIZE	360	/* points: the dial's square */
 #define DIAL_SCALE	2
 #define DIAL_R		105	/* the arc's radius, inside it */
@@ -129,11 +128,19 @@ static struct {
 	enum flash flash;
 	bool second;		/* the rear camera beside the main one */
 	double focus_x, focus_y;	/* where the brackets are, points */
+	enum shape { SHAPE_43, SHAPE_11, SHAPE_169, SHAPE_SCREEN, SHAPE_N } shape[2];	/* a photo's, a video's */
+	int size[2];		/* of size_says */
+	double ev;		/* what the slider beside the focus adds to the dial's, in stops */
+	bool ev_drag;
+	uint32_t ev_until;	/* and that slider goes */
+	double angle, turn_from, turn_to;	/* the icons' on their way to held, radians */
+	uint32_t turn_at;
+	bool turning;
 	bool shooting, lit;	/* a photo waiting for light and focus; with flash */
 	uint32_t shoot_at;
 	char note[130];		/* the last thing worth a line at the bottom */
 	uint32_t note_until;
-} ui = { .mode = MODE_PHOTO, .dial = -1, .timer_left = -1, .ctl = { 0, 0, 0, 0, 6 }, .flash = FLASH_AUTO };
+} ui = { .mode = MODE_PHOTO, .shape = { SHAPE_43, SHAPE_169 }, .dial = -1, .timer_left = -1, .ctl = { 0, 0, 0, 0, 6 }, .flash = FLASH_AUTO };
 
 static cairo_surface_t *chrome, *dial_sf, *scratch, *prev, *white;
 static unsigned chrome_rev, dial_rev;
@@ -145,6 +152,45 @@ static const char *replay_path;
 static int replay_w = FRAME_W, replay_h = FRAME_H;
 static double replay_rate = 15;
 static const char *device_path;
+
+/* ---- the picture's shape and size, and its light ---- */
+
+static const char *const shape_says[SHAPE_N] = { "4:3", "1:1", "16:9", "full screen" };
+static const char *const size_says[2][4] = { { "standard", "16 MP", "1080p", "720p" }, { "1080p", "720p" } };
+static const int size_n[2] = { 4, 2 };
+#define SIZE_16MP	1
+
+/* the long side over the short one; 0: as the sensor has it */
+static double shape_tall(void) {
+	switch (ui.shape[ui.mode]) {
+	case SHAPE_11: return 1;
+	case SHAPE_169: return 16 / 9.;
+	case SHAPE_SCREEN: return zmc.width > 0 ? (double)zmc.height / zmc.width : 2;
+	default: return ui.mode == MODE_VIDEO ? 4 / 3. : 0;
+	}
+}
+
+/* how long a photo's short side is to be; 0: as it comes */
+static int photo_short(void) {
+	return ui.size[MODE_PHOTO] == 2 ? 1080 : ui.size[MODE_PHOTO] == 3 ? 720 : 0;
+}
+
+static void film_size(bool wide, int *w, int *h) {
+	double tall = shape_tall(), across = ui.size[MODE_VIDEO] ? 720 : 1080, along = across * tall;
+	double most = ui.size[MODE_VIDEO] ? 1280 : 1920;
+	if (along > most) {		/* the encoder has no time for more */
+		across = most / tall;
+		along = most;
+	}
+	int a = (int)lrint(across / 4) * 4, b = (int)lrint(along / 4) * 4;
+	*w = wide ? b : a;
+	*h = wide ? a : b;
+}
+
+/* how much brighter or darker than the meter says, in stops */
+static double ev_wanted(void) { return (ui.ctl[4] - 6) * 0.5 + ui.ev; }
+static void spot_clear(void);
+static void shot_over(void);
 
 static void note(const char *fmt, ...);
 #include "raw-source.h"
@@ -217,9 +263,51 @@ static const double zoom_stop[] = { 1, 2, 4 };
 static double zoom_cx(int i) { return zmc.width / 2 + (i - 1) * 42; }
 #define THUMB_W	88
 #define THUMB_H	66
-#define MENU_ITEMS	6
+#define MENU_ITEMS	8
+enum { MENU_FACING, MENU_SHAPE, MENU_SIZE, MENU_GRID, MENU_TIMER, MENU_SOURCE, MENU_ROLL, MENU_ABOUT };
 
 static void chrome_redraw_mark(void) { chrome_stale = true; }
+
+/* light is measured as usual again, over the whole picture */
+static void spot_clear(void) {
+	if (quad.spot.on || ui.ev != 0) {
+		chrome_redraw_mark();
+	}
+	quad.spot.on = ui.ev_drag = false;
+	ui.ev = 0;
+}
+
+/* ---- what is kept between two starts ---- */
+
+static char kept_path[300];
+
+static void kept_load(void) {
+	FILE *f = fopen(kept_path, "re");
+	char line[80];
+	while (f && fgets(line, sizeof(line), f)) {
+		int a, b;
+		if (sscanf(line, "shape %d %d", &a, &b) == 2 && a >= 0 && a < SHAPE_N && b >= 0 && b < SHAPE_N) {
+			ui.shape[0] = (enum shape)a;
+			ui.shape[1] = (enum shape)b;
+		} else if (sscanf(line, "size %d %d", &a, &b) == 2 && a >= 0 && a < size_n[0] && b >= 0 && b < size_n[1]) {
+			ui.size[0] = a;
+			ui.size[1] = b;
+		} else if (sscanf(line, "grid %d", &a) == 1) {
+			ui.grid = a != 0;
+		}
+	}
+	if (f) {
+		fclose(f);
+	}
+}
+
+static void kept_save(void) {
+	FILE *f = kept_path[0] ? fopen(kept_path, "we") : NULL;
+	if (f) {
+		fprintf(f, "shape %d %d\nsize %d %d\ngrid %d\n", ui.shape[0], ui.shape[1], ui.size[0], ui.size[1], ui.grid);
+		fclose(f);
+	}
+}
 
 /* a line at the bottom of the screen for a few seconds: the Lumia's toast */
 static void note(const char *fmt, ...) {
@@ -277,7 +365,13 @@ static bool photo_save(cairo_surface_t *s, const char *path) {
 			b[2] = (uint8_t)a[x];
 		}
 	}
-	bool ok = gdk_pixbuf_save(p, path, "jpeg", NULL, "quality", "95", NULL);
+	/* under another name until it is whole: the gallery looks in here too */
+	char part[400];
+	snprintf(part, sizeof(part), "%s.part", path);
+	bool ok = gdk_pixbuf_save(p, part, "jpeg", NULL, "quality", "95", NULL) && rename(part, path) == 0;
+	if (!ok) {
+		unlink(part);
+	}
 	g_object_unref(p);
 	return ok;
 }
@@ -651,6 +745,12 @@ static bool gst_cam_open(bool front) {
 #endif
 
 static void source_start(enum source_kind want) {
+	shot_drop();
+	if (ui.lit) {
+		shot_over();
+	}
+	ui.shooting = false;
+	spot_clear();
 	source_stop();
 	switch (want) {
 	case SRC_QUAD:
@@ -849,7 +949,7 @@ static void scene_marks(cairo_t *cr, double t) {
 /* the picture the dials make: exposure gain, a colour cast, grain, and the
  * dimness of a fast shutter */
 static void scene_effects(cairo_t *cr) {
-	double ev = (ui.ctl[4] - 6) * 0.5;
+	double ev = ev_wanted();
 	if (ev > 0) {
 		cairo_set_source_rgba(cr, 1, 1, 1, fmin(0.62, ev * 0.2));
 		cairo_paint(cr);
@@ -936,7 +1036,7 @@ static void scene_frame(double t) {
 /* YUYV to the frame, with what the dials set: gains only — a real camera's
  * picture is not redrawn, only lit. */
 static void yuyv_frame(const uint8_t *in) {
-	double ev = pow(2.0, (ui.ctl[4] - 6) * 0.5);
+	double ev = pow(2.0, ev_wanted());
 	static const double wb[5][3] = { { 1, 1, 1 }, { 1.10, 1.0, 0.86 },
 		{ 1.0, 1.0, 1.05 }, { 0.9, 1.06, 1.0 }, { 1.15, 1.02, 0.80 } };
 	const double *k = wb[ui.ctl[0]];
@@ -980,6 +1080,8 @@ static struct {
 	cairo_status_t status;
 	int turn;
 	bool busy, done;
+	double tall;
+	int most;
 } save;
 
 /* Which way up the phone is held, as the session's orientation service says it
@@ -1004,8 +1106,28 @@ static void held_look(void) {
 	int held = n > 0 ? atoi(said) : 0;
 	if (held != ui.held && held % 90 == 0 && held >= 0 && held < 360) {
 		ui.held = held;
+		ui.turn_from = ui.angle;	/* the shorter way round, wherever they are now */
+		ui.turn_to = ui.angle + remainder(held * M_PI / 180 - ui.angle, 2 * M_PI);
+		ui.turn_at = now;
+		ui.turning = true;
 		chrome_redraw_mark();
 	}
+}
+
+#define TURN_MS	340
+/* The icons on their way: quick at first, a little too far, and back. */
+static void turn_step(void) {
+	if (!ui.turning) {
+		return;
+	}
+	double t = (zmc_now_ms() - ui.turn_at) / (double)TURN_MS, u = t - 1;
+	if (t >= 1) {
+		ui.turning = false;
+		ui.angle = ui.held * M_PI / 180;
+	} else {
+		ui.angle = ui.turn_from + (ui.turn_to - ui.turn_from) * (1 + 2.3 * u * u * u + 1.3 * u * u);
+	}
+	chrome_redraw_mark();
 }
 
 /* How far to turn a picture against the clock so that what was up is up in it. The
@@ -1046,8 +1168,42 @@ static cairo_surface_t *surface_turned(cairo_surface_t *s, int turn) {
 	return to;
 }
 
+/* An upright picture's middle in another shape (tall: its height over its width, 0: as it
+ * is), no more than most pixels across (0: as many as there are). */
+static cairo_surface_t *surface_shaped(cairo_surface_t *s, double tall, int most) {
+	int w = cairo_image_surface_get_width(s), h = cairo_image_surface_get_height(s);
+	double cw = w, ch = h;
+	if (tall > 0) {
+		cw = fmin(w, h / tall);
+		ch = fmin(h, w * tall);
+	}
+	double k = most > 0 && most < cw ? most / cw : 1;
+	int ow = (int)lrint(cw * k / 2) * 2, oh = (int)lrint(ch * k / 2) * 2;
+	if (ow >= w - 1 && oh >= h - 1) {
+		return s;
+	}
+	cairo_surface_t *to = cairo_image_surface_create(cairo_image_surface_get_format(s), ow, oh);
+	cairo_t *cr = cairo_create(to);
+	cairo_scale(cr, k, k);
+	/* whole pixels, or cutting alone would blur */
+	cairo_set_source_surface(cr, s, -floor((w - cw) / 2), -floor((h - ch) / 2));
+	cairo_pattern_set_filter(cairo_get_source(cr), k < 1 ? CAIRO_FILTER_GOOD : CAIRO_FILTER_NEAREST);
+	cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
+	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+	cairo_paint(cr);
+	bool ok = cairo_status(cr) == CAIRO_STATUS_SUCCESS;
+	cairo_destroy(cr);
+	if (!ok) {
+		cairo_surface_destroy(to);
+		return s;
+	}
+	cairo_surface_destroy(s);
+	return to;
+}
+
 static void *save_thread(void *unused) {
 	(void)unused;
+	save.shot = surface_shaped(save.shot, save.tall, save.most);
 	save.shot = surface_turned(save.shot, save.turn);
 	save.status = photo_save(save.shot, save.path) ? CAIRO_STATUS_SUCCESS : CAIRO_STATUS_WRITE_ERROR;
 	__atomic_store_n(&save.done, true, __ATOMIC_RELEASE);
@@ -1086,8 +1242,13 @@ static void shot_over(void) {
 	}
 }
 
+static void photo_keep(cairo_surface_t *shot);
+
+/* how the photo being taken is to look: the settings and the phone may move on */
+static struct { double tall; int most, turn; } wish;
+
 static void capture_photo(void) {
-	cairo_surface_t *shot = NULL;
+	cairo_surface_t *pic = NULL;
 	if (cairo_surface_status(src.frame) != CAIRO_STATUS_SUCCESS) {
 		return;
 	}
@@ -1097,28 +1258,44 @@ static void capture_photo(void) {
 			return;
 		}
 		note("taking a photo");
-		shot = raw_capture();
-		if (!shot) {
+		pic = raw_capture();
+		if (!pic) {
 			note("could not take a photo");
 			return;
 		}
 	} else if (src.kind == SRC_QUAD) {
-		if (save.busy) {
-			note("still saving the last photo");
+		if (shot.state) {
+			note("one moment, still taking the last photo");
 			return;
 		}
 		if (quad.seq && !ui.front && !shot_ready()) {
 			return;
 		}
-		shot = quad.seq ? quad_capture() : NULL;
-		shot_over();
-		if (!shot) {
+		ui.shooting = false;
+		if (!shot_start(ui.size[MODE_PHOTO] == SIZE_16MP)) {
+			shot_over();
 			note("could not take a photo");
 			return;
 		}
+		wish.tall = shape_tall();
+		wish.most = photo_short();
+		wish.turn = picture_turn();
+		ui.flash_at = zmc_now_ms();
+		zmc_haptic("click");
+		return;			/* shot_look() has it when it is there */
 	} else {
-		shot = cairo_surface_reference(src.frame);
+		pic = cairo_surface_reference(src.frame);
 	}
+	wish.tall = 0;
+	wish.most = 0;
+	wish.turn = picture_turn();
+	ui.flash_at = zmc_now_ms();
+	zmc_haptic("click");
+	photo_keep(pic);
+}
+
+/* to the camera roll with it */
+static void photo_keep(cairo_surface_t *pic) {
 	time_t now = time(NULL);
 	struct tm tm;
 	localtime_r(&now, &tm);
@@ -1132,17 +1309,19 @@ static void capture_photo(void) {
 	} while (access(path, F_OK) == 0 && n < 10000);
 	if (access(path, F_OK) == 0) {
 		note("too many captures this second");
-		cairo_surface_destroy(shot);
+		cairo_surface_destroy(pic);
 		return;
 	}
 	/* writing a full-size photo takes a while: on a thread, so the viewfinder keeps going */
 	if (save.busy) {
 		note("still saving the last photo");
-		cairo_surface_destroy(shot);
+		cairo_surface_destroy(pic);
 		return;
 	}
-	save.shot = shot;
-	save.turn = picture_turn();
+	save.shot = pic;
+	save.turn = wish.turn;
+	save.tall = wish.tall;
+	save.most = wish.most;
 	snprintf(save.path, sizeof(save.path), "%s", path);
 	save.status = CAIRO_STATUS_SUCCESS;
 	save.done = false;
@@ -1153,9 +1332,24 @@ static void capture_photo(void) {
 	} else {
 		pthread_detach(t);
 	}
-	ui.flash_at = zmc_now_ms();
-	zmc_haptic("click");
 	note("saving");
+}
+
+/* A photo on its way: out with the light once its frames are taken, and saved when it is made. */
+static void shot_look(void) {
+	if (ui.lit && shot.state && !shot_taking()) {
+		shot_over();
+	}
+	if (!shot.state || save.busy) {
+		return;
+	}
+	cairo_surface_t *s = shot_picture();
+	if (s) {
+		photo_keep(s);
+	} else if (!shot.state) {
+		shot_over();
+		note("could not take a photo");
+	}
 }
 
 static void save_finish(void) {
@@ -1213,7 +1407,9 @@ static void record_start(void) {
 		snprintf(ui.rec_path, sizeof(ui.rec_path), "%s/VID_%02d%02d%02d_%02d%02d%02d.mp4",
 			roll_dir, tm.tm_year % 100, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
 		quad.turn = picture_turn();	/* and so it stays: a video has one shape */
-		if (!rec_begin(ui.rec_path, quad.turn % 180 != 0)) {
+		int w, h;
+		film_size(quad.turn % 180 != 0, &w, &h);
+		if (!rec_begin(ui.rec_path, w, h)) {
 			note("cannot record video");
 			return;
 		}
@@ -1314,7 +1510,7 @@ static void frame_arrived(void) {
 
 static void glyph(cairo_t *cr, const char *name) {
 	/* drawn in a box 20 points across, about (0, 0), upright for who holds the phone */
-	cairo_rotate(cr, ui.held * M_PI / 180);
+	cairo_rotate(cr, ui.angle);
 	cairo_set_line_width(cr, 1.8);
 	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
 	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
@@ -1441,15 +1637,27 @@ static void glyph(cairo_t *cr, const char *name) {
 
 /* ---- the chrome: everything that is not the picture ------------------------ */
 
-static void chrome_alloc(void) {
-	int w = zmc.width * CHROME_SCALE, h = zmc.height * CHROME_SCALE;
-	if (chrome && cairo_image_surface_get_width(chrome) == w &&
-			cairo_image_surface_get_height(chrome) == h) {
-		return;
+/* The controls at the screen's own pixels; while the icons turn at half of them, as each
+ * step is all of it drawn and sent to the GPU anew, and a video has no time to lose. */
+static cairo_surface_t *chrome_low;
+static double chrome_scale;
+
+static cairo_surface_t *chrome_alloc(void) {
+	static bool low;
+	cairo_surface_t **to = ui.turning ? &chrome_low : &chrome;
+	if (low != ui.turning) {
+		low = ui.turning;
+		chrome_stale = true;
 	}
-	cairo_surface_destroy(chrome);
-	chrome = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+	chrome_scale = (zmc.scale > 0 ? zmc.scale : 2) * (low ? 0.5 : 1);
+	int w = (int)(zmc.width * chrome_scale), h = (int)(zmc.height * chrome_scale);
+	if (*to && cairo_image_surface_get_width(*to) == w && cairo_image_surface_get_height(*to) == h) {
+		return *to;
+	}
+	cairo_surface_destroy(*to);
+	*to = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
 	chrome_stale = true;
+	return *to;
 }
 
 /* the thumbnail: the last shot, cropped square-ish like a roll frame */
@@ -1485,7 +1693,7 @@ static void chrome_thumb(cairo_t *cr) {
 		cairo_fill(cr);
 		cairo_save(cr);
 		cairo_translate(cr, cx, cy);
-		cairo_rotate(cr, ui.held * M_PI / 180);
+		cairo_rotate(cr, ui.angle);
 		cairo_move_to(cr, -4, -6.5);
 		cairo_line_to(cr, 7, 0);
 		cairo_line_to(cr, -4, 6.5);
@@ -1529,12 +1737,15 @@ static void chrome_button(cairo_t *cr, double cx, double cy, double r, bool on) 
 static void upright(cairo_t *cr, double x, double y) {
 	cairo_save(cr);
 	cairo_translate(cr, x, y);
-	cairo_rotate(cr, ui.held * M_PI / 180);
+	cairo_rotate(cr, ui.angle);
 	cairo_translate(cr, -x, -y);
 }
 static void upright_over(cairo_t *cr) {
 	cairo_restore(cr);
 }
+
+static bool ev_shows(void);
+static void ev_draw(cairo_t *cr, double cx, double cy, double s);
 
 static void chrome_draw(cairo_t *cr) {
 	cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
@@ -1586,9 +1797,14 @@ static void chrome_draw(cairo_t *cr) {
 			cairo_line_to(cr, x, y + (i < 2 ? 14 : -14));
 		}
 		cairo_stroke(cr);
-		if (ui.focused) {
+		if (ui.focused && !(src.kind == SRC_QUAD && (!quad.cam->lens || ui.ctl[1]))) {
+			upright(cr, cx, cy);
 			zmc_text_centred(cr, src.kind == SRC_QUAD && quad.af.weak ? "nothing to focus on" : "locked",
 				FONT_SEMIBOLD, 10, cx, cy + s + 10);
+			upright_over(cr);
+		}
+		if (ev_shows()) {
+			ev_draw(cr, cx, cy, 46);
 		}
 	}
 
@@ -1605,12 +1821,11 @@ static void chrome_draw(cairo_t *cr) {
 		char clock[24];
 		snprintf(clock, sizeof(clock), "%02u:%02u", s / 60, s % 60);
 		/* held sideways it is beside the picture's edge, on that side */
-		double cx = ui.held == 90 ? zmc.width - 24 : ui.held == 270 ? 24 : zmc.width / 2;
+		double side = sin(ui.angle), cy = 66 + (zmc.height * 0.4 - 66) * fabs(side);
+		double cx = zmc.width / 2 + (zmc.width / 2 - 24) * side;
 		int w = zmc_text_width(clock, FONT_SEMILIGHT, 17);
-		upright(cr, cx, ui.held % 180 ? zmc.height * 0.4 : 66);
-		if (ui.held % 180) {
-			cairo_translate(cr, 0, zmc.height * 0.4 - 66);
-		}
+		upright(cr, cx, cy);
+		cairo_translate(cr, 0, cy - 66);
 		cairo_set_source_rgb(cr, 1, 1, 1);
 		zmc_text(cr, clock, FONT_SEMILIGHT, 17, cx - w / 2, 58, 0);
 		cairo_set_source_rgb(cr, 0.92, 0.11, 0.16);
@@ -1646,7 +1861,7 @@ static void chrome_draw(cairo_t *cr) {
 		case 0: glyph(cr, "wb"); break;
 		case 1: glyph(cr, "focus"); break;
 		case 2:
-			cairo_rotate(cr, ui.held * M_PI / 180);
+			cairo_rotate(cr, ui.angle);
 			zmc_text_centred(cr, "ISO", FONT_SEMIBOLD, 9, 0, -5);
 			break;
 		case 3: glyph(cr, "dial"); break;
@@ -1785,9 +2000,12 @@ static void chrome_draw(cairo_t *cr) {
 	if (ui.menu) {
 		static const char *labels[MENU_ITEMS];
 		char buf[MENU_ITEMS][40];
-		snprintf(buf[0], 40, "%s camera", ui.front ? "rear" : "front");
-		snprintf(buf[1], 40, "framing grid: %s", ui.grid ? "on" : "off");
-		snprintf(buf[2], 40, "self-timer: %s", ui.timer_setting == 0 ? "off" :
+		snprintf(buf[MENU_FACING], 40, "%s camera", ui.front ? "rear" : "front");
+		const char *of = ui.mode == MODE_VIDEO ? "video" : "photo";
+		snprintf(buf[MENU_SHAPE], 40, "%s shape: %s", of, shape_says[ui.shape[ui.mode]]);
+		snprintf(buf[MENU_SIZE], 40, "%s size: %s", of, size_says[ui.mode][ui.size[ui.mode]]);
+		snprintf(buf[MENU_GRID], 40, "framing grid: %s", ui.grid ? "on" : "off");
+		snprintf(buf[MENU_TIMER], 40, "self-timer: %s", ui.timer_setting == 0 ? "off" :
 			ui.timer_setting == 3 ? "3 s" : "10 s");
 		const char *src_label = src.kind == SRC_SCENE ? "test scene" :
 			src.kind == SRC_REPLAY ? "file replay" : "camera";
@@ -1796,13 +2014,13 @@ static void chrome_draw(cairo_t *cr) {
 		} else if (src.kind == SRC_SCENE && device_path) {
 			src_label = "camera";
 		}
-		snprintf(buf[3], 40, "source: %s", src_label);
-		snprintf(buf[4], 40, "camera roll (%d)", roll_count);
-		snprintf(buf[5], 40, "about");
+		snprintf(buf[MENU_SOURCE], 40, "source: %s", src_label);
+		snprintf(buf[MENU_ROLL], 40, "camera roll (%d)", roll_count);
+		snprintf(buf[MENU_ABOUT], 40, "about");
 		for (int i = 0; i < MENU_ITEMS; i++) {
 			labels[i] = buf[i];
 		}
-		double y = 58, w = 188, x = zmc.width - w - 8, row = 44;
+		double y = 58, w = 214, x = zmc.width - w - 8, row = 44;
 		cairo_set_source_rgb(cr, 1, 1, 1);
 		cairo_rectangle(cr, x, y, w, MENU_ITEMS * row + 12);
 		cairo_fill(cr);
@@ -1942,10 +2160,11 @@ static void overlay(int page) {
 	if (!zmg_ready()) {
 		return;
 	}
-	chrome_alloc();
+	turn_step();
+	cairo_surface_t *controls = chrome_alloc();
 	if (chrome_stale || !chrome_rev) {
-		cairo_t *cr = cairo_create(chrome);
-		cairo_scale(cr, CHROME_SCALE, CHROME_SCALE);
+		cairo_t *cr = cairo_create(controls);
+		cairo_scale(cr, chrome_scale, chrome_scale);
 		chrome_draw(cr);
 		cairo_destroy(cr);
 		chrome_stale = false;
@@ -1976,7 +2195,7 @@ static void overlay(int page) {
 			{ (zmc.width + w) / 2, (zmc.height + h) / 2, 0 } };
 		zmc_gpu_quad(review_shot, 0, c, 1);
 	}
-	zmc_gpu_quad(chrome, chrome_rev,
+	zmc_gpu_quad(controls, chrome_rev,
 		(double[4][3]){ { 0, 0, 0 }, { zmc.width, 0, 0 }, { 0, zmc.height, 0 },
 			{ zmc.width, zmc.height, 0 } }, 1);
 	if (ui.dial_anim > 0) {
@@ -2011,7 +2230,7 @@ static enum hit hit_at(double x, double y) {
 		return in_circle(x, y, 34, 32, 24) ? HIT_BACK : HIT_VIEW;
 	}
 	if (ui.menu) {
-		double w = 188, mx = zmc.width - w - 8;
+		double w = 214, mx = zmc.width - w - 8;
 		if (x >= mx && x <= mx + w && y >= 58 && y <= 58 + MENU_ITEMS * 44 + 12) {
 			return HIT_MENU;
 		}
@@ -2131,16 +2350,102 @@ static void zoom_to(double zoom) {
 	}
 }
 
+/* The slider beside the brackets: which side it is on, for who holds the phone. */
+#define EV_STAYS	3500
+#define EV_MOST	3.0
+#define EV_POINTS	26	/* a stop, along the line */
+
+static bool ev_shows(void) {
+	return (ui.focusing || ui.focused) && ui.focus_x > 0 && quad.spot.on;
+}
+
+/* up, for them, on the screen */
+static void ev_up(double *x, double *y) {
+	double a = ui.held * M_PI / 180;
+	*x = sin(a);
+	*y = -cos(a);
+}
+
+static void ev_draw(cairo_t *cr, double cx, double cy, double s) {
+	/* on their right, unless the screen ends there */
+	double half = EV_MOST * EV_POINTS, off = s + 26, ax = cos(ui.angle), ay = sin(ui.angle);
+	double ex = cx + (off + 34) * ax, ey = cy + (off + 34) * ay;
+	double side = ex < 0 || ex > zmc.width || ey < 0 || ey > zmc.height ? -1 : 1;
+	upright(cr, cx, cy);
+	double x = cx + side * off, y = cy - ui.ev * EV_POINTS;
+	cairo_set_line_width(cr, 1.6);
+	for (int pass = 0; pass < 2; pass++) {	/* a dark edge, for bright scenes */
+		cairo_set_source_rgba(cr, pass ? 1 : 0, pass ? 1 : 0, pass ? 1 : 0, pass ? 0.8 : 0.35);
+		cairo_set_line_width(cr, pass ? 1.6 : 3.6);
+		if (y - 14 > cy - half) {
+			cairo_move_to(cr, x, cy - half);
+			cairo_line_to(cr, x, y - 14);
+		}
+		if (y + 14 < cy + half) {
+			cairo_move_to(cr, x, y + 14);
+			cairo_line_to(cr, x, cy + half);
+		}
+		cairo_stroke(cr);
+	}
+	for (int pass = 0; pass < 2; pass++) {	/* a sun */
+		if (pass) {
+			zmc_set_rgb(cr, ui.ev != 0 ? zmc.accent : 0xffffff);
+		} else {
+			cairo_set_source_rgba(cr, 0, 0, 0, 0.35);
+		}
+		cairo_set_line_width(cr, pass ? 1.8 : 4);
+		cairo_new_sub_path(cr);
+		cairo_arc(cr, x, y, 4.4, 0, 2 * M_PI);
+		pass ? cairo_fill(cr) : cairo_stroke(cr);
+		for (int i = 0; i < 8; i++) {
+			double a = i * M_PI / 4;
+			cairo_move_to(cr, x + 7 * cos(a), y + 7 * sin(a));
+			cairo_line_to(cr, x + 9.5 * cos(a), y + 9.5 * sin(a));
+		}
+		cairo_stroke(cr);
+	}
+	if (ui.ev != 0) {
+		char n[12];
+		snprintf(n, sizeof(n), "%+.1f", ui.ev);
+		cairo_set_source_rgb(cr, 1, 1, 1);
+		zmc_text_centred(cr, n, FONT_SEMIBOLD, 10.5, x + side * 24, y - 7);
+	}
+	upright_over(cr);
+}
+
+static void ev_moved(double x, double y, double from, double ev0) {
+	double ux, uy;
+	ev_up(&ux, &uy);
+	double ev = ev0 + (x * ux + y * uy - from) / 45;
+	ev = fmax(-EV_MOST, fmin(EV_MOST, ev));
+	ev = fabs(ev) < 0.12 ? 0 : ev;		/* the middle holds a little */
+	if ((ev == 0) != (ui.ev == 0) || (fabs(ev) == EV_MOST) != (fabs(ui.ev) == EV_MOST)) {
+		zmc_haptic("tick");
+	}
+	if (fabs(ev - ui.ev) > 0.01) {
+		ui.ev = ev;
+		chrome_redraw_mark();
+	}
+	ui.ev_until = zmc_now_ms() + EV_STAYS;
+}
+
 static void focus_at(double x, double y) {
 	double fx, fy;
-	if (src.kind != SRC_QUAD || !quad.cam->lens || ui.shooting || !quad_place(x, y, &fx, &fy)) {
+	if (src.kind != SRC_QUAD || ui.shooting || shot_taking() || !quad_place(x, y, &fx, &fy)) {
 		return;
 	}
-	if (ui.ctl[1]) {
-		note("focus is set by hand");
-		return;
+	/* its light too, whatever has the lens */
+	quad.spot.on = true;
+	quad.spot.x = fx;
+	quad.spot.y = fy;
+	quad.spot.lum = 0;
+	quad.spot.off = 0;
+	quad.calm = 0;
+	ui.ev = 0;
+	ui.ev_until = zmc_now_ms() + EV_STAYS;
+	if (quad.cam->lens && !ui.ctl[1]) {
+		quad_focus_start(fx, fy);
 	}
-	quad_focus_start(fx, fy);
 	ui.focus_x = x;
 	ui.focus_y = y;
 	ui.focusing = true;
@@ -2279,7 +2584,7 @@ static void review_open(void) {
 static bool touch(int phase, int id, double x, double y, uint32_t time) {
 	static enum hit down = HIT_NONE;
 	static int ctl_i, menu_i;
-	static double down_x, down_y, last_x, last_y;
+	static double down_x, down_y, last_x, last_y, ev_from, ev_was;
 	/* two fingers on the viewfinder: closer or further, and no tap for either of them */
 	static struct { int id; bool on; double x, y; } finger[2];
 	static bool pinched;
@@ -2299,6 +2604,7 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 			return false;
 		}
 		pinched = true;
+		ui.ev_drag = false;
 		pinch_from = fmax(20, hypot(finger[0].x - finger[1].x, finger[0].y - finger[1].y));
 		zoom_from = quad.zoom;
 		return true;
@@ -2350,7 +2656,7 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 			ui.shutter_at = time;
 			ui.focus_x = 0;
 			if (src.kind == SRC_QUAD && quad.cam->lens && !ui.ctl[1] && quad.af.state != AF_HOLD &&
-					!quad_focus_busy()) {
+					!quad_focus_busy() && !shot_taking()) {
 				quad_focus_start(0.5, 0.5);
 			}
 			ui.focusing = true;
@@ -2358,6 +2664,21 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 			ui.focus_at = time;
 			chrome_redraw_mark();
 			zmc_haptic("tick");
+		}
+		return true;
+	}
+	/* beside the brackets or anywhere else: up is brighter, down darker */
+	if (phase == 1 && down == HIT_VIEW && ev_shows() && ui.dial < 0 && !ui.menu && !ui.about && !shot_taking()) {
+		double ux, uy;
+		ev_up(&ux, &uy);
+		double up = (x - down_x) * ux + (y - down_y) * uy, across = (x - down_x) * uy - (y - down_y) * ux;
+		if (!ui.ev_drag && fabs(up) > 12 && fabs(up) > fabs(across)) {
+			ui.ev_drag = true;
+			ev_from = x * ux + y * uy;
+			ev_was = ui.ev;
+		}
+		if (ui.ev_drag) {
+			ev_moved(x, y, ev_from, ev_was);
 		}
 		return true;
 	}
@@ -2381,6 +2702,10 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 	bool off = moved && down != HIT_DIAL && down != HIT_VIEW;
 	if (ui.dial_drag) {
 		ui.dial_drag = false;
+		return true;
+	}
+	if (ui.ev_drag) {
+		ui.ev_drag = false;
 		return true;
 	}
 	switch (down) {
@@ -2469,13 +2794,29 @@ static bool touch(int phase, int id, double x, double y, uint32_t time) {
 	case HIT_MENU:
 		if (!off) {
 			switch (menu_i) {
-			case 0: facing_toggle(); break;
-			case 1: ui.grid = !ui.grid; break;
-			case 2: ui.timer_setting = ui.timer_setting == 0 ? 3 : ui.timer_setting == 3 ? 10 : 0;
+			case MENU_FACING: facing_toggle(); break;
+			case MENU_SHAPE:
+			case MENU_SIZE:
+				if (ui.recording) {
+					note("stop recording first");
+					break;
+				}
+				if (menu_i == MENU_SHAPE) {
+					ui.shape[ui.mode] = (enum shape)((ui.shape[ui.mode] + 1) % SHAPE_N);
+				} else {
+					ui.size[ui.mode] = (ui.size[ui.mode] + 1) % size_n[ui.mode];
+				}
+				ui.focusing = ui.focused = false;	/* the brackets' place moves */
+				kept_save();
+				zmc_haptic("tap");
+				chrome_redraw_mark();
+				return true;	/* it stays open, to go on to the next */
+			case MENU_GRID: ui.grid = !ui.grid; kept_save(); break;
+			case MENU_TIMER: ui.timer_setting = ui.timer_setting == 0 ? 3 : ui.timer_setting == 3 ? 10 : 0;
 				break;
-			case 3: source_cycle(); break;
-			case 4: ui.menu = false; review_open(); return true;
-			case 5: ui.about = true; break;
+			case MENU_SOURCE: source_cycle(); break;
+			case MENU_ROLL: ui.menu = false; review_open(); return true;
+			case MENU_ABOUT: ui.about = true; break;
 			}
 			ui.menu = false;
 			zmc_haptic("tap");
@@ -2544,7 +2885,8 @@ static void tick(void) {
 		}
 	}
 	bool seeks = src.kind == SRC_QUAD && quad.cam->lens;	/* or the brackets only show the time */
-	if (ui.focused && seeks && !ui.shutter_at && now - ui.focus_at > 900) {
+	if (ui.focused && src.kind == SRC_QUAD && !ui.shutter_at && !ui.ev_drag &&
+			(ev_shows() ? (int32_t)(now - ui.ev_until) > 0 : seeks && now - ui.focus_at > 900)) {
 		ui.focused = false;
 		chrome_redraw_mark();
 	}
@@ -2571,7 +2913,7 @@ static void tick(void) {
 		blink = now / 600;
 		chrome_redraw_mark();
 	}
-	if (chrome_stale || ui.dial_anim > 0) {
+	if (chrome_stale || ui.dial_anim > 0 || ui.turning) {
 		zmc_present();
 	}
 	if (now - last_scene >= FPS_MS - 8) {	/* the timer is a little early now and then */
@@ -2595,6 +2937,7 @@ static void tick(void) {
 			if (ui.shooting && shot_ready()) {
 				capture_photo();
 			}
+			shot_look();
 			quad_ready(quad.fd, NULL);	/* also what restarts a camera that stopped */
 		} else if (src.kind == SRC_SCENE) {
 			scene_frame(now / 1000.0);
@@ -2805,11 +3148,18 @@ int main(int argc, char **argv) {
 		device_path = "/dev/video0";
 	}
 #endif
+	if (home) {
+		snprintf(kept_path, sizeof(kept_path), "%s/.config/ztcamera", home);
+		kept_load();
+	}
 	for (int i = 0; i < 6; i++) {
 		signal((const int[]){ SIGTERM, SIGINT, SIGHUP, SIGSEGV, SIGABRT, SIGBUS }[i], light_killed);
 	}
 	int status = zmc_run(&camera, 0);
 	record_stop(NULL);
+	for (int i = 0; i < 300 && save.busy && !__atomic_load_n(&save.done, __ATOMIC_ACQUIRE); i++) {
+		usleep(10000);		/* a photo half written would be lost */
+	}
 #if HAVE_X264
 	film_finish(true);
 #endif

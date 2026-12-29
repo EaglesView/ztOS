@@ -47,6 +47,8 @@ static void test_quad(void) {
 			weight[i] = 1;
 		}
 	}
+	shot.look = quad_look_now();
+	quad_white(&shot.red, &shot.blue);
 	quad_merge(ref, f, sum, weight, 1);
 	double was = 0, now = 0, ghost = 0, m = 0, g = 0;
 	for (int y = 100; y < Q_H - 100; y += 3) {
@@ -222,8 +224,8 @@ static void test_turn(void) {
 static void test_recorder(const char *dir) {
 	char path[400];
 	snprintf(path, sizeof(path), "%s/test.mp4", dir);
-	assert(rec_begin(path, true));
-	assert(!rec_begin(path, true));
+	assert(rec_begin(path, 1920, 1080));
+	assert(!rec_begin(path, 1920, 1080));
 	struct timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	int64_t now = t.tv_sec * 1000000000LL + t.tv_nsec;
@@ -350,8 +352,198 @@ static void test_rear(void) {
 	quad_window();
 }
 
+static void test_shapes(void) {
+	/* a photo: 1740 x 2320, each pixel its place */
+	const struct { enum shape shape; int most, w, h; } want[] = {
+		{ SHAPE_43, 0, 1740, 2320 }, { SHAPE_11, 0, 1740, 1740 }, { SHAPE_169, 0, 1306, 2320 },
+		{ SHAPE_SCREEN, 0, 1098, 2320 }, { SHAPE_43, 1080, 1080, 1440 }, { SHAPE_11, 720, 720, 720 },
+		{ SHAPE_169, 1080, 1080, 1920 }, { SHAPE_169, 720, 720, 1280 } };
+	zmc.width = 360;
+	zmc.height = 760;
+	ui.mode = MODE_PHOTO;
+	for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+		cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1740, 2320);
+		int st = cairo_image_surface_get_stride(s) / 4;
+		uint32_t *d = (uint32_t *)cairo_image_surface_get_data(s);
+		for (int y = 0; y < 2320; y++) for (int x = 0; x < 1740; x++) d[y * st + x] = 0xff000000u | (uint32_t)(x * 255 / 1739) << 16 | (uint32_t)(y * 255 / 2319) << 8;
+		cairo_surface_mark_dirty(s);
+		ui.shape[MODE_PHOTO] = want[i].shape;
+		s = surface_shaped(s, shape_tall(), want[i].most);
+		int w = cairo_image_surface_get_width(s), h = cairo_image_surface_get_height(s);
+		assert(abs(w - want[i].w) <= 2 && abs(h - want[i].h) <= 2);
+		/* its middle is the middle, its edges are as far from it on both sides */
+		d = (uint32_t *)cairo_image_surface_get_data(s);
+		st = cairo_image_surface_get_stride(s) / 4;
+		uint32_t m = d[h / 2 * st + w / 2], l = d[h / 2 * st], r = d[h / 2 * st + w - 1], u = d[w / 2], o = d[(h - 1) * st + w / 2];
+		assert(abs((int)(m >> 16 & 255) - 127) <= 1 && abs((int)(m >> 8 & 255) - 127) <= 1);
+		assert(abs((int)(l >> 16 & 255) + (int)(r >> 16 & 255) - 255) <= 2 && abs((int)(u >> 8 & 255) + (int)(o >> 8 & 255) - 255) <= 2);
+		assert(m >> 24 == 255 && l >> 24 == 255 && o >> 24 == 255);
+		cairo_surface_destroy(s);
+	}
+	/* a tap at the picture's edge is the cut's edge, not the frame's */
+	quad.cam = &quad_cams[QUAD_MAIN];
+	quad.zoom = 1;
+	quad_window();
+	double x, y, ex, ey;
+	ui.shape[MODE_PHOTO] = SHAPE_11;
+	quad_extent(&ex, &ey);
+	assert(fabs(ex - 1) < 1e-9 && fabs(ey - 360 / 760.) < 0.01);
+	assert(quad_place(180, 380 - 175, &x, &y) && fabs(x - (0.5 - quad_length() / 2)) < 0.02 && !quad_place(180, 190, &x, &y));
+	ui.shape[MODE_PHOTO] = SHAPE_SCREEN;
+	quad_extent(&ex, &ey);
+	assert(ex > 0.99 && ey > 0.99);
+	ui.shape[MODE_PHOTO] = SHAPE_43;
+	/* videos: what the encoder can take, whichever way it is held */
+	ui.mode = MODE_VIDEO;
+	for (int shape = 0; shape < SHAPE_N; shape++) {
+		for (int size = 0; size < 4; size++) {
+			int w, h;
+			ui.shape[MODE_VIDEO] = (enum shape)shape;
+			ui.size[MODE_VIDEO] = size / 2;
+			film_size(size % 2, &w, &h);
+			assert(w % 4 == 0 && h % 4 == 0 && (size_t)w * h <= 1920 * 1080 && fmax(w, h) <= 1920);
+			assert(fabs((size % 2 ? (double)w / h : (double)h / w) / shape_tall() - 1) < 0.01);
+			if (shape == SHAPE_169) assert(fmin(w, h) == (size / 2 ? 720 : 1080));
+		}
+	}
+	ui.shape[MODE_VIDEO] = SHAPE_169;
+	ui.size[MODE_VIDEO] = 0;
+	ui.mode = MODE_PHOTO;
+}
+
+/* a tap measures the light there, and a finger then sliding up makes it brighter */
+static void test_spot(void) {
+	quad.cam = &quad_cams[QUAD_MAIN];
+	quad.zoom = 1;
+	quad_window();
+	uint16_t *f = malloc((size_t)quad.w * quad.h * 2);
+	for (int y = 0; y < quad.h; y++) for (int x = 0; x < quad.w; x++)	/* a bright place in a dark room */
+		f[(size_t)y * quad.w + x] = (uint16_t)(4 * 64.5 + (hypot(x - quad.w * .75, y - quad.h * .5) < 300 ? 2000 : 60));
+	double lum[2];
+	for (int spot = 0; spot < 2; spot++) {
+		quad.spot.on = spot;
+		quad.spot.x = 0.75;
+		quad.spot.y = 0.5;
+		quad.spot.lum = 0;
+		quad.lum = 0;
+		quad.lines = 1000;
+		quad.again = 1;
+		for (int i = 0; i < 40; i++) {
+			quad.settle = 0;
+			quad.lines = 1000;
+			quad.again = 1;
+			quad.af.state = AF_SWEEP;	/* (no sensor to tell) */
+			quad_stats(f);
+		}
+		lum[spot] = quad.lum;
+	}
+	assert(quad.spot.on && lum[1] > 4 * lum[0]);
+	for (size_t i = 0, n = (size_t)quad.w * quad.h; i < n; i++) f[i] = 3900;	/* somewhere else */
+	for (int i = 0; i < 40; i++) {
+		quad.settle = 0;
+		quad.lines = 1000;
+		quad_stats(f);
+	}
+	assert(!quad.spot.on);
+	free(f);
+
+	src.kind = SRC_QUAD;
+	quad.af.state = AF_HOLD;
+	quad.seq = 1;
+	const double up[4][2] = { { 0, -1 }, { 1, 0 }, { 0, 1 }, { -1, 0 } };
+	for (int held = 0; held < 4; held++) {
+		ui.held = held * 90;
+		touch(0, 1, 180, 380, 0);
+		touch(2, 1, 0, 0, 0);
+		assert(quad.spot.on && ev_shows() && ui.ev == 0);
+		touch(0, 1, 180, 380, 0);
+		for (int i = 1; i <= 90; i++) touch(1, 1, 180 + up[held][0] * i, 380 + up[held][1] * i, 0);
+		assert(ui.ev_drag && ui.ev > 1.4 && ui.ev < 2.1);
+		touch(2, 1, 0, 0, 0);
+		assert(!ui.ev_drag && ui.ev > 1.4 && fabs(ev_wanted() - ui.ev) < 1e-9);
+		touch(0, 1, 180, 380, 0);
+		for (int i = 1; i <= 300; i += 5) touch(1, 1, 180 - up[held][0] * i, 380 - up[held][1] * i, 0);
+		touch(2, 1, 0, 0, 0);
+		assert(ui.ev == -EV_MOST);
+		touch(0, 1, 170, 400, 0);	/* a tap elsewhere begins anew */
+		touch(2, 1, 0, 0, 0);
+		assert(ui.ev == 0);
+	}
+	spot_clear();
+	ui.focusing = ui.focused = false;
+	ui.focus_x = 0;
+	ui.held = 0;
+	quad.seq = 0;
+	src.kind = SRC_SCENE;
+}
+
+static void test_icons_turn(void) {
+	const int to[] = { 90, 0, 270, 180, 90, 270, 0 };
+	for (size_t i = 0; i < sizeof(to) / sizeof(to[0]); i++) {
+		double from = ui.angle;
+		ui.held = to[i];
+		ui.turn_from = ui.angle;
+		ui.turn_to = ui.angle + remainder(ui.held * M_PI / 180 - ui.angle, 2 * M_PI);
+		ui.turn_at = zmc_now_ms();
+		ui.turning = true;
+		assert(fabs(ui.turn_to - from) <= M_PI + 1e-6);	/* never the long way round */
+		int steps = 0;
+		while (ui.turning) {
+			turn_step();
+			assert(!ui.turning || fabs(ui.angle - from) <= fabs(ui.turn_to - from) * 1.15 + 1e-6);
+			steps++;
+			usleep(5000);
+		}
+		assert(steps > 10 && fabs(remainder(ui.angle - to[i] * M_PI / 180, 2 * M_PI)) < 1e-6);
+	}
+	ui.held = 0;
+	ui.angle = 0;
+}
+
+/* frames of one scene, noisy and shifted, laid together off the main thread */
+static void test_merge(void) {
+	quad.cam = &quad_cams[QUAD_MAIN];
+	quad.zoom = 1;
+	quad_window();
+	quad.lines = 2000;
+	quad.again = 4;
+	shot_begin();
+	assert(shot.state == SHOT_TAKE && shot.want >= 3 && shot.want <= Q_MERGE);
+	size_t n = (size_t)S_W * S_H;
+	float *true_one = malloc(n * sizeof(float));
+	for (int y = 0; y < S_H; y++) for (int x = 0; x < S_W; x++)
+		true_one[(size_t)y * S_W + x] = (float)(4 * 64.5 + 700 + 500 * sin(x / 23.) * cos(y / 31.));
+	for (shot.n = 0; shot.n < 4; shot.n++) {
+		shot.frame[shot.n] = shot_room();
+		for (int y = 0; y < S_H; y++) for (int x = 0; x < S_W; x++) {
+			int sx = x + 2 * shot.n, sy = y - 2 * shot.n;
+			sx = sx < 0 ? 0 : sx >= S_W ? S_W - 1 : sx;
+			sy = sy < 0 ? 0 : sy >= S_H ? S_H - 1 : sy;
+			shot.frame[shot.n][(size_t)y * S_W + x] = (uint16_t)(true_one[(size_t)sy * S_W + sx] + quad_noise(20));
+		}
+	}
+	uint32_t from = zmc_now_ms();
+	shot.done = false;
+	shot_merge(NULL);
+	printf("a photo: 4 frames of %dx%d laid together in %u ms\n", S_W, S_H, zmc_now_ms() - from);
+	double off = 0;
+	for (int y = 40; y < S_H - 40; y++) for (int x = 40; x < S_W - 40; x++) {
+		double d = shot.frame[0][(size_t)y * S_W + x] / shot.scale * 4 - true_one[(size_t)y * S_W + x];
+		off += d * d;
+	}
+	off = sqrt(off / ((S_W - 80.) * (S_H - 80)));
+	assert(shot.done && off < 0.8 * 20 / sqrt(3));	/* less noise than any one of them */
+	free(true_one);
+	shot_free();
+	shot.state = SHOT_NONE;
+}
+
 int main(void) {
 	test_quad();
+	test_shapes();
+	test_spot();
+	test_icons_turn();
+	test_merge();
 	test_rear();
 	test_film_exposure();
 	test_turn();

@@ -90,6 +90,25 @@ cores): the phone's own encoder (venus, kernel 7.1-rc1) crashed in a test and hu
 system until a restart. Needs `x264`, `gst-plugins-good`, `-bad` (fdkaacenc) and
 PulseAudio's or PipeWire's server; without x264's headers video is as below.
 
+### A photo, without waiting
+
+The frames of a photo are collected as they come, a thread lays them together, and the
+viewfinder goes on. On the OnePlus 6 that is 0.2 to 0.5 s of holding still and about 0.6 s
+of work after it; a dim scene takes up to a second. All 16 MP are read only if asked for in
+the menu: 1.6 s, 2 s of work after it, and only in good light.
+
+### Shape and size
+
+The menu has them for photos (4:3, 1:1, 16:9, the screen's; as they come, 16 MP, 1080 or 720
+pixels across) and, in video mode, for videos (1080p, 720p). A photo is cut and made smaller
+as it is saved. They are kept in `~/.config/ztcamera`.
+
+### Light where it is tapped
+
+A tap focuses, and measures the light there. While the brackets show, sliding up or down
+anywhere on the picture makes it brighter or darker by up to three stops, on top of the
+exposure dial. The next tap begins anew, and so does another scene.
+
 ### Held sideways
 
 Photos and videos are saved the way the phone is held, and the buttons' signs turn with it.

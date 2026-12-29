@@ -163,16 +163,17 @@ static void *rec_thread(void *unused) {
 }
 
 /* wide: a landscape picture */
-static bool rec_begin(const char *path, bool wide) {
-	if (rec.on) {
+/* w, h: at most REC_LONG x REC_SHORT, multiples of four */
+static bool rec_begin(const char *path, int w, int h) {
+	if (rec.on || (size_t)w * h * 3 / 2 > REC_BYTES) {
 		return false;
 	}
 	if (!gst_is_initialized()) {
 		gst_init(NULL, NULL);
 	}
 	snprintf(rec.path, sizeof(rec.path), "%s", path);
-	rec.w = wide ? REC_LONG : REC_SHORT;
-	rec.h = wide ? REC_SHORT : REC_LONG;
+	rec.w = w;
+	rec.h = h;
 	rec.stopping = rec.done = rec.failed = false;
 	rec.in = rec.out = rec.lost = 0;
 	rec.last = -1;
@@ -194,9 +195,10 @@ static bool rec_begin(const char *path, bool wide) {
 	p.i_timebase_den = 1000000;
 	p.i_keyint_max = 30;
 	p.rc.i_rc_method = X264_RC_ABR;
-	p.rc.i_bitrate = REC_KBIT;
-	p.rc.i_vbv_max_bitrate = REC_KBIT * 3 / 2;
-	p.rc.i_vbv_buffer_size = REC_KBIT * 3 / 2;
+	/* fewer pixels need less, but more each */
+	const int kbit = (int)(REC_KBIT * pow((double)w * h / (REC_LONG * REC_SHORT), 0.75));
+	p.rc.i_bitrate = kbit;
+	p.rc.i_vbv_max_bitrate = p.rc.i_vbv_buffer_size = kbit * 3 / 2;
 	p.b_annexb = 1;
 	p.b_repeat_headers = 1;
 	p.i_log_level = X264_LOG_WARNING;

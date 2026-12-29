@@ -63,7 +63,8 @@ records in 16 bits (else they are loud noise).
 
 `ztmetro/sensord/ztos-ssc-orient` reads the accelerometer through libssc and writes the
 edge that is up to `$XDG_RUNTIME_DIR/ztos-orientation`, for the camera and the gallery; the
-shell is told too, and follows it only with `rotation = on` in its config. Install it as
+shell is told too, and follows it with `rotation = on` in its config, or for some apps only:
+`rotation_apps = ztos.ca.ztos.gallery, ca.ztos.gallery` (the window's name, and the program's). Install it as
 `/usr/local/bin/zrn-iio-orient`: ztmetro-session starts that with the session, so the
 sensors are awake from the start. It needs `ztos-sdsp.service` below, and `ssccli`,
 `libssc.so.2` and `libprotobuf-c.so.1` in `/usr/local/lib/ztos-ssc` (built as ztOS Maps
