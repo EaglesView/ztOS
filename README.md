@@ -550,6 +550,11 @@ under `/usr/local/share/fonts/selawik`. The log of the current run is
 `down ID X Y`, `move ID X Y`, `up ID` and `state`, in points, through the same
 code path as the touchscreen.
 
+**From an app**: `pin NAME.desktop` puts an app of the list on Start and shows it
+there, `unpin NAME.desktop` takes its tile off (a browser that makes apps of
+websites). An app on the screen can bring forward another window of its own with
+xdg-activation; no app comes up over another's.
+
 Known:
 
 * **Frame rate: 60 fps since `zboot-full2`.** `s9p-decon` used to report every

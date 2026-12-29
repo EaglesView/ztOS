@@ -103,6 +103,7 @@
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_text_input_v3.h>
 #include <wlr/types/wlr_screencopy_v1.h>
+#include <wlr/types/wlr_xdg_activation_v1.h>
 #include <wlr/types/wlr_xdg_output_v1.h>
 #include <wlr/types/wlr_touch.h>
 #include <wlr/types/wlr_viewporter.h>
@@ -1206,6 +1207,8 @@ struct zt_server {
 	struct wlr_xdg_shell *xdg_shell;
 	struct wlr_xdg_decoration_manager_v1 *deco_mgr;
 	struct wlr_text_input_manager_v3 *text_input_mgr;
+	struct wl_listener request_activate;
+	char pin_waiting[128];	/* asked to be pinned, not in the list yet */
 	struct wl_list toplevels;
 	struct wl_list decorations;
 	struct wl_list text_inputs;
@@ -13893,6 +13896,28 @@ static void text_input_destroy(struct wl_listener *listener, void *data) {
 	free(ti);
 }
 
+/* ---- xdg-activation: an app brings forward another window of its own ------- */
+
+/* Only the app on the screen, and only its own windows (a browser going from its
+ * tabs to its private ones): nothing else comes up over what is being done. */
+static void server_request_activate(struct wl_listener *listener, void *data) {
+	struct zt_server *server = wl_container_of(listener, server, request_activate);
+	struct wlr_xdg_activation_v1_request_activate_event *event = data;
+	struct wlr_xdg_toplevel *asked = wlr_xdg_toplevel_try_from_wlr_surface(event->surface);
+	if (!asked || !server->shown || server->locked) {
+		return;
+	}
+	struct wl_client *front = wl_resource_get_client(server->shown->xdg_toplevel->base->surface->resource);
+	struct zt_toplevel *t;
+	wl_list_for_each(t, &server->toplevels, link) {
+		if (t->xdg_toplevel == asked && t != server->shown && t->mapped &&
+				wl_resource_get_client(event->surface->resource) == front) {
+			show_toplevel(server, t);
+			break;
+		}
+	}
+}
+
 static void server_new_text_input(struct wl_listener *listener, void *data) {
 	struct zt_server *server = wl_container_of(listener, server, new_text_input);
 	struct zt_text_input *ti = calloc(1, sizeof(*ti));
@@ -14527,6 +14552,21 @@ static void pin_item(struct zt_server *server, int index) {
 		server->scroll_v = 0;
 	}
 	page_go(server, 0.0f, 0.0f);
+}
+
+/* The app of that desktop file onto Start; false when the list does not have it. */
+static bool pin_named(struct zt_server *server, const char *name) {
+	for (int i = 0; i < server->n_items; i++) {
+		const char *file = strrchr(server->items[i].desktop_path, '/');
+		if (!server->items[i].header && file && !strcmp(file + 1, name)) {
+			if (server->shown) {
+				show_toplevel(server, NULL);
+			}
+			pin_item(server, i);
+			return true;
+		}
+	}
+	return false;
 }
 
 /* The Start button on Start itself: out of whatever was going on, then back
@@ -19234,6 +19274,24 @@ static void ctl_command(struct zt_server *server, char *line) {
 				break;
 			}
 		}
+	} else if (strncmp(line, "pin ", 4) == 0) {
+		/* pin NAME.desktop: an app of the list onto Start, which comes to show it:
+		 * a browser that has just made an app of a website. One so new that
+		 * ztapps has not come by it is pinned when it has. */
+		if (!server->locked && !pin_named(server, line + 4)) {
+			snprintf(server->pin_waiting, sizeof(server->pin_waiting), "%s", line + 4);
+			run_detached("sh", "-c", "ztapps --once >/dev/null && echo apps > \"$XDG_RUNTIME_DIR/ztmetro.ctl\"", NULL);
+		}
+	} else if (strncmp(line, "unpin ", 6) == 0) {
+		/* unpin NAME.desktop: its tile goes, as when an app is taken off */
+		for (int i = 0; i < server->n_items; i++) {
+			const char *file = strrchr(server->items[i].desktop_path, '/');
+			int at = file && !strcmp(file + 1, line + 6) ? tile_of(server, server->items[i].command) : -1;
+			if (at >= 0) {
+				tile_unpin(server, at);
+				break;
+			}
+		}
 	} else if (strncmp(line, "signal ", 7) == 0) {
 		/* signal KEY|field=value|...: live content for an app's tile (see "live tiles") */
 		live_signal(server, line + 7);
@@ -19337,6 +19395,10 @@ static void ctl_command(struct zt_server *server, char *line) {
         run_detached("ztos-waydroid-power", "sync", NULL, NULL);
     } else if (strncmp(line, "apps", 4) == 0) {
 		load_apps(server);	/* ztapps: an application came or went */
+		if (server->pin_waiting[0] && !server->locked) {
+			pin_named(server, server->pin_waiting);
+		}
+		server->pin_waiting[0] = 0;
 	} else if (strncmp(line, "haptic ", 7) == 0) {
 		/* haptic tick|tap|click|heavy [nav|tiles|slide|apps|keys]: an app's
 		 * own touches (ZrnMetroCore sends these), felt by the same rules */
@@ -25343,6 +25405,9 @@ int main(int argc, char *argv[]) {
 	/* screenshots (grim): how the shell's look is checked on the phone */
 	wlr_screencopy_manager_v1_create(server.wl_display);
 	wlr_xdg_output_manager_v1_create(server.wl_display, server.output_layout);
+	struct wlr_xdg_activation_v1 *activation = wlr_xdg_activation_v1_create(server.wl_display);
+	server.request_activate.notify = server_request_activate;
+	wl_signal_add(&activation->events.request_activate, &server.request_activate);
 	server.text_input_mgr = wlr_text_input_manager_v3_create(server.wl_display);
 	server.new_text_input.notify = server_new_text_input;
 	wl_signal_add(&server.text_input_mgr->events.new_text_input, &server.new_text_input);
