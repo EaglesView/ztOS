@@ -35,27 +35,6 @@ StartupWMClass=ztos.$id
 Categories=Utility;Graphics;
 MimeType=image/jpeg;image/png;image/webp;image/bmp;
 ENTRY
-gallery=ca.ztos.gallery
-install -Dm644 gallery.svg "$base/icons/hicolor/scalable/apps/$gallery.svg"
-# A separate command gives Metro its own window identity. Both share one runtime.
-cat > "$base/ztos/apps/$gallery" <<'LAUNCH'
-#!/bin/sh
-exec "$(dirname "$0")/ca.ztos.luma" --gallery "$@"
-LAUNCH
-chmod 755 "$base/ztos/apps/$gallery"
-cat > "$base/applications/ztos.$gallery.desktop" <<ENTRY
-[Desktop Entry]
-Type=Application
-Name=Gallery
-Name[fr]=Galerie
-Comment=Browse photos and lift subjects as stickers
-Exec="$base/ztos/apps/$gallery" %f
-Icon=$gallery
-Terminal=false
-StartupWMClass=ztos.$gallery
-Categories=Graphics;Viewer;Photography;
-MimeType=image/jpeg;image/png;image/webp;image/bmp;
-ENTRY
 ctl="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ztmetro.ctl"
 if test -p "$ctl"; then
   timeout 2 sh -c 'echo apps > "$1"' sh "$ctl" || true

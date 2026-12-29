@@ -1,0 +1,11 @@
+[app]
+id = "ca.ztos.gallery"
+name = "Gallery"
+caps = "GALLERY"
+version = "1.0.0"
+entry = "main.py"
+icon = "icon.svg"
+description = "Photos, albums, stickers and search, all on the phone"
+
+[build]
+include = ["main.py", "common.py", "grid.py", "viewer.py", "editor.py", "library.py", "pixels.py", "brain.py", "glyphs/*.svg", "icon.svg", "runtime/*", "licences/*"]
