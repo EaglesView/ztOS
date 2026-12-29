@@ -1,0 +1,10 @@
+[app]
+id = "ca.ztos.luma"
+name = "Zorro"
+version = "0.3.0"
+entry = "main.py"
+icon = "icon.svg"
+description = "Private, offline chat and photo editing"
+
+[build]
+include = ["main.py", "engine.py", "reading.py", "widgets.py", "photos.py", "gallery.py", "jobs.py", "U2NET-LICENSE", "icon.svg", "runtime/*", "LFM-LICENSE"]
