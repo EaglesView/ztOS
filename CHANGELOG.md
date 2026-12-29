@@ -17,6 +17,10 @@ Phone details are for the Galaxy S9 (starlte) unless an entry says otherwise.
 ## Unreleased
 
 ### Added
+- Clock (`ztclock`): alarms, timers, a stopwatch and world time. A service of its
+  own, `ztos-alarmd`, keeps the alarms and rings, so they do not depend on the app
+  being open. Alarms have their own volume, ring through the speaker also on silent,
+  and show over the lock screen; the side keys snooze. See `ztmetro/clock/README.md`.
 - ztMETRO ALPHA Desktop Release (`ztmetro-desktop-alpha-1`): the shell with
   Desktop Mode as a session on x86-64 Arch Linux, installed with
   `curl -fsSL https://ztos.online/desktop/install.sh | sh` (`--uninstall` takes

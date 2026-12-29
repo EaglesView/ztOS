@@ -29,6 +29,9 @@ __pycache__/
 ztmetro/ztmetro
 ztmetro/xdg-shell-protocol.h
 ztmetro/apps/ztapps
+ztmetro/clock/ztclock
+ztmetro/clock/ztos-alarmd
+ztmetro/clock/tests/test-alarms
 ztmetro/settings/ztsettings
 ztmetro/devtest/zrndevtest
 ztmetro/perfd/zrnperfd

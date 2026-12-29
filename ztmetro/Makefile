@@ -20,7 +20,7 @@ endif
 
 all: auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps settings/ztsettings devtest/zrndevtest devices/ztdevices perfd/zrnperfd touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd \
 	coru/ztoscoru notifyd/ztnotifyd phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles splash/ztos-splash \
-	store/ztstore power/ztpower camera/ztcamera sound/ztsound osial/ztosial \
+	store/ztstore power/ztpower camera/ztcamera sound/ztsound osial/ztosial clock/ztclock clock/ztos-alarmd \
 	passcoded/zrn-passcoded passcoded/zrn-passcode keyring/zrn-keyring
 
 sounds/ztos-sounds: sounds/ztos-sounds.c
@@ -119,6 +119,18 @@ files/ztfiles: files/ztfiles.c $(CORE_DEPS)
 # OSIAL Management: ztOSIAL's interfaces, whether they answer, and the device's capabilities
 osial/ztosial: osial/ztosial.c $(CORE_DEPS)
 	$(APP_BUILD) $(shell pkg-config --cflags json-c) -o $@ osial/ztosial.c $(CORE) $(APP_LIBS) $(shell pkg-config --libs json-c)
+
+# Clock: the app, and the service that keeps the alarms and rings
+clock/ztclock: clock/ztclock.c clock/alarms.h $(CORE_DEPS)
+	$(APP_BUILD) -o $@ clock/ztclock.c $(CORE) $(APP_LIBS)
+clock/ztos-alarmd: clock/ztos-alarmd.c clock/alarms.h clock/tones.h core/zrnvibe.h
+	$(CC) $(CFLAGS) $(WARN) -Wno-unused-function -o $@ clock/ztos-alarmd.c $(shell pkg-config --cflags --libs libpulse-simple) -lm -lpthread
+clock/tests/test-alarms: clock/tests/test-alarms.c clock/alarms.h clock/tones.h
+	$(CC) $(CFLAGS) $(WARN) -D_GNU_SOURCE -Wno-unused-function -o $@ clock/tests/test-alarms.c -lm
+.PHONY: check-clock
+check-clock: clock/tests/test-alarms clock/ztos-alarmd
+	clock/tests/test-alarms
+	python3 clock/tests/service.py clock/ztos-alarmd	# (SINK=name after it: the sound, too, on a null sink)
 
 # Power Management: battery fuel gauge, sleep diagnostics, wake history
 power/ztpower: power/ztpower.c $(CORE_DEPS)
@@ -271,6 +283,15 @@ install: check-arch
 	install -Dm644 sound/ztsound.desktop /usr/local/share/applications/ztsound.desktop
 	install -Dm644 sound/ztsound.svg /usr/local/share/icons/hicolor/scalable/apps/ztsound.svg
 	install -Dm755 power/ztpower /usr/local/bin/ztpower
+	install -Dm755 clock/ztclock /usr/local/bin/ztclock
+	install -Dm644 clock/ztclock.desktop /usr/local/share/applications/ztclock.desktop
+	install -Dm644 clock/ztclock.svg /usr/local/share/icons/hicolor/scalable/apps/ztclock.svg
+	install -Dm755 clock/ztos-alarmd /usr/local/bin/ztos-alarmd
+	ln -sf ztos-alarmd /usr/local/bin/ztos-alarm
+	-setcap cap_wake_alarm+ep /usr/local/bin/ztos-alarmd	# without it alarms ring, but do not wake a sleeping phone
+	install -Dm644 clock/ztos-alarmd.service /usr/lib/systemd/user/ztos-alarmd.service
+	mkdir -p /usr/lib/systemd/user/default.target.wants
+	ln -sf ../ztos-alarmd.service /usr/lib/systemd/user/default.target.wants/ztos-alarmd.service
 	install -Dm755 osial/ztosial /usr/local/bin/ztosial
 	install -Dm644 osial/ztosial.desktop /usr/local/share/applications/ztosial.desktop
 	install -Dm644 osial/ztosial.svg /usr/local/share/icons/hicolor/scalable/apps/ztosial.svg
@@ -333,7 +354,7 @@ install-desktop: $(DESKTOP)
 	fc-cache -f >/dev/null 2>&1 || true
 
 clean:
-	rm -f tests/navigation-test sound/ztsound osial/ztosial auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps xdg-shell-protocol.h settings/ztsettings devtest/zrndevtest devices/ztdevices power/ztpower perfd/zrnperfd passcoded/zrn-passcoded passcoded/zrn-passcode touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd coru/ztoscoru notifyd/ztnotifyd splash/ztos-splash \
+	rm -f tests/navigation-test sound/ztsound osial/ztosial auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps xdg-shell-protocol.h settings/ztsettings devtest/zrndevtest devices/ztdevices power/ztpower clock/ztclock clock/ztos-alarmd clock/tests/test-alarms perfd/zrnperfd passcoded/zrn-passcoded passcoded/zrn-passcode touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd coru/ztoscoru notifyd/ztnotifyd splash/ztos-splash \
 		phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles store/ztstore camera/ztcamera core/viewporter-protocol.c core/viewporter-client-protocol.h \
 		core/xdg-shell-client-protocol.h core/xdg-shell-protocol.c
 

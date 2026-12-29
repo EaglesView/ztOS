@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Clock
+Comment=Alarms, timers, a stopwatch and world time
+Exec=ztclock
+Terminal=false
+Type=Application
+Icon=ztclock
+Categories=Utility;Clock;

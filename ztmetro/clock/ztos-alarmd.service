@@ -1,0 +1,13 @@
+[Unit]
+Description=ztOS alarms and timers
+After=pipewire-pulse.service
+# whatever happens, it is started again: alarms depend on it
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/bin/ztos-alarmd
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=default.target
