@@ -1,0 +1,3 @@
+FROM docker.io/library/alpine:edge
+RUN apk add -q clang22 lld22 llvm22 flex bison openssl-dev elfutils-dev perl bash findutils linux-headers python3 pahole make patch zstd diffutils musl-dev gcc openssl kmod coreutils
+ENV PATH=/usr/lib/llvm22/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

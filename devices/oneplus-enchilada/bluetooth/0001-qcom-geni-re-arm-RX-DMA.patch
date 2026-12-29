@@ -1,0 +1,30 @@
+From: Vynnie Von Diktus <vyndiktus@gmail.com>
+Date: Wed, 22 Apr 2026 16:13:03 +0000
+Subject: [PATCH] tty: serial: qcom-geni: re-arm RX DMA on spurious zero-length
+ interrupt
+
+qcom_geni_serial_handle_rx_dma() returns early when SE_DMA_RX_LEN_IN reads
+as zero, which leaves the RX DMA descriptor unarmed: all bytes received
+after that are dropped until the port is closed and reopened.
+
+https://lkml.iu.edu/2604.2/09295.html
+(context adapted to sdm845-7.1-rc1-r0 for ztOS)
+
+Signed-off-by: Vynnie Von Diktus <vyndiktus@gmail.com>
+---
+--- a/drivers/tty/serial/qcom_geni_serial.c
++++ b/drivers/tty/serial/qcom_geni_serial.c
+@@ -907,11 +907,9 @@ static void qcom_geni_serial_handle_rx_d
+ 	rx_in = readl(uport->membase + SE_DMA_RX_LEN_IN);
+ 	if (!rx_in) {
+ 		dev_warn(uport->dev, "serial engine reports 0 RX bytes in!\n");
+-		return;
+-	}
+-
+-	if (!drop)
++	} else if (!drop) {
+ 		handle_rx_uart(uport, rx_in);
++	}
+ 
+ 	ret = geni_se_rx_dma_prep(&port->se, port->rx_buf,
+ 				  DMA_RX_BUF_SIZE,

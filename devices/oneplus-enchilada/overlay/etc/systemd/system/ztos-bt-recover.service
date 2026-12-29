@@ -1,0 +1,11 @@
+[Unit]
+Description=Bring Bluetooth back when its serial port hangs
+After=bluetooth.service
+
+[Service]
+ExecStart=/usr/local/sbin/ztos-bt-recover watch
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

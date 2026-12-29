@@ -1,0 +1,84 @@
+#!/bin/sh
+# OnePlus 6: bring Bluetooth back when its serial port has gone deaf.
+#
+# The kernel's qcom_geni_serial can stop receiving after an empty interrupt
+# ("serial engine reports 0 RX bytes in!"). The chip's driver then resets the
+# chip, three times, without hearing it. Only closing the port helps, which
+# unbinding the driver does. The fix is a kernel patch: see
+# bluetooth/0001-qcom-geni-re-arm-RX-DMA.patch in the port's folder.
+#
+#   ztos-bt-recover watch   follow the kernel's log, and recover when needed
+#   ztos-bt-recover now     recover
+#   ztos-bt-recover match   read log lines, print those that would start it
+driver=/sys/bus/serial/drivers/hci_uart_qca
+# the driver's last try: it is still at it, and "down" below waits for its end
+signs='Bluetooth: hci0: Retry BT power ON:2'
+
+# Unbinding while the chip is on crashes the kernel (7.1-rc1): the driver
+# closes the port, then uses it to switch the chip off. After a clean "down"
+# the chip is off already, and it does not. So: down for certain, or not at all.
+is_down() {
+	state=$(hciconfig hci0 2>/dev/null) || return 1
+	case $state in
+	*UP*|*INIT*|*RUNNING*) return 1 ;;
+	*DOWN*) return 0 ;;
+	esac
+	return 1
+}
+
+# bluetoothd switches the chip on, and any program that asks for it over D-Bus
+# starts it again: held back while we work
+hold() { systemctl mask --runtime --quiet bluetooth.service; systemctl stop bluetooth.service; }
+release() { systemctl unmask --runtime --quiet bluetooth.service; systemctl start bluetooth.service; }
+
+recover() {
+	port=
+	for d in "$driver"/serial*; do
+		[ -e "$d" ] && port=${d##*/}
+	done
+	[ -n "$port" ] || { echo "no Bluetooth port"; return 1; }
+	hold
+	trap release EXIT
+	trap 'exit 1' INT TERM
+	reopen
+	result=$?
+	trap - EXIT INT TERM
+	release
+	sleep 3
+	[ $result = 0 ] && timeout 5 bluetoothctl list | grep -q Controller && echo "Bluetooth is back"
+}
+
+reopen() {
+	timeout 60 hciconfig hci0 down
+	sleep 1
+	if ! is_down; then
+		echo "the chip is not off: leaving it alone"
+		return 1
+	fi
+	echo "$port: closing and opening it"
+	echo "$port" > "$driver/unbind"
+	sleep 2
+	echo "$port" > "$driver/bind" || return 1
+	n=0
+	until [ -e /sys/class/bluetooth/hci0 ] || [ $n -ge 20 ]; do sleep 1; n=$((n + 1)); done
+	sleep 4		# the firmware
+	# the chip has no address of its own, and bluetoothd does not see it without
+	systemctl restart bootmac@bluetooth.service
+	sleep 3
+}
+
+case $1 in
+now) recover ;;
+match) grep -E "$signs" ;;
+watch)
+	last=0
+	journalctl -kf -n 0 -o cat | grep --line-buffered -E "$signs" | while read -r line; do
+		now=$(cut -d. -f1 /proc/uptime)
+		# the lines that came while it was at work are the old trouble
+		[ $((now - last)) -lt 60 ] && continue
+		echo "$line"
+		recover
+		last=$(cut -d. -f1 /proc/uptime)
+	done ;;
+*) echo "usage: ztos-bt-recover watch|now|match" >&2; exit 2 ;;
+esac
