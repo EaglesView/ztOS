@@ -130,6 +130,11 @@ perfd/zrnperfd: navigation.h perfd/zrnperfd.c perfd/tickle.c perfd/tickle.h back
 touchkeyd/ztos-touchkeyd: touchkeyd/ztos-touchkeyd.c
 	$(CC) $(CFLAGS) $(WARN) -o $@ touchkeyd/ztos-touchkeyd.c
 
+# which edge is up, for phones with Qualcomm's sensor core; installed as
+# zrn-iio-orient by the devices that have one (devices/oneplus-enchilada)
+sensord/ztos-ssc-orient: sensord/ztos-ssc-orient.c
+	$(CC) $(CFLAGS) $(WARN) -o $@ sensord/ztos-ssc-orient.c -lm
+
 sensord/ztoscsf-sensord: sensord/ztoscsf-sensord.c
 	$(CC) $(CFLAGS) $(WARN) -o $@ sensord/ztoscsf-sensord.c -lm
 

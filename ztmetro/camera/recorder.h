@@ -15,9 +15,9 @@
 #include <gst/gst.h>
 #include <gst/app/gstappsrc.h>
 
-#define REC_W		1080
-#define REC_H		1920
-#define REC_BYTES	(REC_W * REC_H * 3 / 2)
+#define REC_SHORT	1080
+#define REC_LONG	1920
+#define REC_BYTES	(REC_SHORT * REC_LONG * 3 / 2)
 #define REC_SLOTS	6		/* frames waiting for the encoder: a fifth of a second */
 #define REC_KBIT	16000
 
@@ -32,6 +32,7 @@ static struct {
 	unsigned lost;			/* no slot was free */
 	GstElement *pipe, *video, *mic;
 	x264_t *x;
+	int w, h;
 	int64_t zero, last;		/* the pipeline's start; the last frame's time in the file, us */
 	char path[384];
 } rec = { .lock = PTHREAD_MUTEX_INITIALIZER, .some = PTHREAD_COND_INITIALIZER };
@@ -44,7 +45,7 @@ static bool rec_pipeline(bool sound) {
 		"mp4mux name=mux fragment-duration=1000 fragment-mode=first-moov-then-finalise ! filesink name=file sync=false async=false "
 		"appsrc name=video is-live=true format=time caps=video/x-h264,stream-format=byte-stream,"
 		"alignment=au,width=%d,height=%d,framerate=30/1 ! queue ! h264parse ! mux. %s",
-		REC_W, REC_H, sound ? "pulsesrc name=mic provide-clock=false client-name=Camera ! "
+		rec.w, rec.h, sound ? "pulsesrc name=mic provide-clock=false client-name=Camera ! "
 		"audio/x-raw,rate=48000,channels=1 ! audioconvert ! volume volume=5.6 ! rglimiter ! audioconvert ! "
 		"queue max-size-time=3000000000 max-size-buffers=0 max-size-bytes=0 ! fdkaacenc bitrate=128000 ! aacparse ! mux." : "");
 	GError *err = NULL;
@@ -109,7 +110,7 @@ static void *rec_thread(void *unused) {
 	x264_picture_init(&in);
 	in.img.i_csp = X264_CSP_NV12;
 	in.img.i_plane = 2;
-	in.img.i_stride[0] = in.img.i_stride[1] = REC_W;
+	in.img.i_stride[0] = in.img.i_stride[1] = rec.w;
 	for (;;) {
 		pthread_mutex_lock(&rec.lock);
 		while (rec.in == rec.out && !rec.stopping) {
@@ -126,7 +127,7 @@ static void *rec_thread(void *unused) {
 			rec.last = at;
 			in.i_pts = at;
 			in.img.plane[0] = rec.slot[i];
-			in.img.plane[1] = rec.slot[i] + REC_W * REC_H;
+			in.img.plane[1] = rec.slot[i] + rec.w * rec.h;
 			int size = x264_encoder_encode(rec.x, &nal, &n, &in, &out);
 			rec_push(nal, size, &out);
 		}
@@ -161,7 +162,8 @@ static void *rec_thread(void *unused) {
 	return NULL;
 }
 
-static bool rec_begin(const char *path) {
+/* wide: a landscape picture */
+static bool rec_begin(const char *path, bool wide) {
 	if (rec.on) {
 		return false;
 	}
@@ -169,6 +171,8 @@ static bool rec_begin(const char *path) {
 		gst_init(NULL, NULL);
 	}
 	snprintf(rec.path, sizeof(rec.path), "%s", path);
+	rec.w = wide ? REC_LONG : REC_SHORT;
+	rec.h = wide ? REC_SHORT : REC_LONG;
 	rec.stopping = rec.done = rec.failed = false;
 	rec.in = rec.out = rec.lost = 0;
 	rec.last = -1;
@@ -179,8 +183,8 @@ static bool rec_begin(const char *path) {
 	}
 	x264_param_t p;
 	x264_param_default_preset(&p, "ultrafast", NULL);
-	p.i_width = REC_W;
-	p.i_height = REC_H;
+	p.i_width = rec.w;
+	p.i_height = rec.h;
 	p.i_csp = X264_CSP_NV12;
 	p.i_threads = 4;
 	p.i_fps_num = 30;

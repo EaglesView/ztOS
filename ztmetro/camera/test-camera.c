@@ -176,13 +176,54 @@ static void test_film_exposure(void) {
 	quad_window();
 }
 
+/* Held sideways: what was up in the room is up in the photo and the video. */
+static void test_turn(void) {
+	/* a 40 x 70 picture, its right edge marked: the right edge was up */
+	for (int turn = 0; turn < 360; turn += 90) {
+		cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 40, 70);
+		int st = cairo_image_surface_get_stride(s) / 4;
+		uint32_t *d = (uint32_t *)cairo_image_surface_get_data(s);
+		for (int i = 0; i < 70 * st; i++) d[i] = 0xff000000u | (uint32_t)i;
+		cairo_surface_mark_dirty(s);
+		s = surface_turned(s, turn);
+		int w = cairo_image_surface_get_width(s), h = cairo_image_surface_get_height(s);
+		assert(w == (turn % 180 ? 70 : 40) && h == (turn % 180 ? 40 : 70));
+		d = (uint32_t *)cairo_image_surface_get_data(s);
+		int to = cairo_image_surface_get_stride(s) / 4;
+		for (int y = 0; y < h; y++) {
+			for (int x = 0; x < w; x++) {
+				/* the video's way of turning says the same */
+				float a, b, c, e;
+				quad_turned(turn, (x + .5f) / w, (y + .5f) / h, &a, &b);
+				assert((d[y * to + x] & 0xffffff) == (uint32_t)((int)(b * 70) * st + (int)(a * 40)));
+				quad_turned((360 - turn) % 360, a, b, &c, &e);	/* and back, for the screen */
+				assert(fabsf(c - (x + .5f) / w) < 1e-5f && fabsf(e - (y + .5f) / h) < 1e-5f);
+			}
+		}
+		if (turn == 90) assert((d[0] & 0xffffff) == 39);	/* the top left was the top right */
+		cairo_surface_destroy(s);
+	}
+	int kind = src.kind;
+	src.kind = SRC_QUAD;
+	ui.held = 90;
+	ui.front = false;
+	assert(picture_turn() == 90);
+	ui.front = true;
+	assert(picture_turn() == 270);
+	src.kind = SRC_SCENE;
+	assert(picture_turn() == 0);
+	src.kind = kind;
+	ui.front = false;
+	ui.held = 0;
+}
+
 #if HAVE_X264
 /* a second and a half of made-up frames, one of them missing: a whole file, its times kept */
 static void test_recorder(const char *dir) {
 	char path[400];
 	snprintf(path, sizeof(path), "%s/test.mp4", dir);
-	assert(rec_begin(path));
-	assert(!rec_begin(path));
+	assert(rec_begin(path, true));
+	assert(!rec_begin(path, true));
 	struct timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	int64_t now = t.tv_sec * 1000000000LL + t.tv_nsec;
@@ -190,8 +231,8 @@ static void test_recorder(const char *dir) {
 	for (int i = 0; i < 45; i++) {
 		uint8_t *to = i == 20 ? NULL : rec_room();
 		if (to) {
-			memset(to, 40 + i, REC_W * REC_H);
-			memset(to + REC_W * REC_H, 128, REC_W * REC_H / 2);
+			memset(to, 40 + i, (size_t)rec.w * rec.h);
+			memset(to + rec.w * rec.h, 128, (size_t)rec.w * rec.h / 2);
 			rec_filled(now + i * 33333333LL);
 			made++;
 		}
@@ -199,6 +240,7 @@ static void test_recorder(const char *dir) {
 	}
 	rec_end();
 	assert(rec_over(true) && !rec.failed && !rec_over(true));
+	assert(rec.w == 1920 && rec.h == 1080);
 	assert(made == 44 && rec.lost == 0);
 	assert(rec.last > 1300000 && rec.last < 1700000);
 	int fd = open(path, O_RDONLY);
@@ -312,6 +354,8 @@ int main(void) {
 	test_quad();
 	test_rear();
 	test_film_exposure();
+	test_turn();
+	assert(is_film("/a/VID_1.mp4") && !is_film("a.jpg") && !is_film(".mp4"));
 	assert(ui.ctl[4] == 6); /* startup must be zero EV, not -3 EV */
 	char temp[] = "/tmp/ztcamera-check-XXXXXX";
 	assert(mkdtemp(temp));

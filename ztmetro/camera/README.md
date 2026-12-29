@@ -82,12 +82,20 @@ MP4: 1080x1920, H.264 at 16 Mbit/s and AAC, 30 frames a second from the rear and
 cameras alike (`recorder.h`). It is built around the frame rate: no exposure is longer
 than a 30th, so a dim room is noisier and not slower. The zoom is smooth and all from
 the half-size read-out, because changing over takes the picture away for a moment; past
-about 1.2x there are fewer sensor pixels than the file has. Focus holds while recording
+about 1.2x there are fewer sensor pixels than the file has. Held sideways it is 1920x1080, and
+stays as it began. Focus holds while recording
 and a tap asks for it anew. The file is written in pieces and made ordinary at the end,
 so one from a crash still plays. x264 on the processor makes it (about two of eight
 cores): the phone's own encoder (venus, kernel 7.1-rc1) crashed in a test and hung the
 system until a restart. Needs `x264`, `gst-plugins-good`, `-bad` (fdkaacenc) and
 PulseAudio's or PipeWire's server; without x264's headers video is as below.
+
+### Held sideways
+
+Photos and videos are saved the way the phone is held, and the buttons' signs turn with it.
+The camera reads that from `$XDG_RUNTIME_DIR/ztos-orientation` (`sensord/ztos-ssc-orient.c`);
+without the file everything is upright. The thumbnail shows videos too (ffmpeg takes out
+the first picture), and a tap on one plays it in the Gallery.
 
 ### Video from any other source
 

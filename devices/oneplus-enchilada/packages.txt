@@ -7,3 +7,5 @@ bluez bluez-utils bluez-deprecated-tools modemmanager
 libcamera libcamera-ipa libcamera-tools gst-plugin-libcamera
 # its videos: H.264 on the processor, AAC and the microphone
 x264 gst-plugins-good gst-plugins-bad
+# playing them, in the gallery and on the camera's thumbnail
+mpv ffmpeg

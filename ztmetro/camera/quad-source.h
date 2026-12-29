@@ -102,6 +102,7 @@ static struct {
 	uint16_t *bin;		/* the newest frame, at 4 x the sensor's scale */
 	size_t room;
 	uint32_t seq, drawn, filmed;
+	int turn;		/* the video's picture against the phone's: degrees, against the clock */
 	bool behind;		/* a video's frame is with the GPU, to be fetched */
 	int64_t behind_when;
 	uint32_t got, since;	/* frames since the start, and when the last one or the start was */
@@ -1059,6 +1060,7 @@ static void quad_finish(int frames) {
 }
 
 /* How high the picture is on the screen, and how wide, 1 being all of it */
+static void quad_turned(int turn, float x, float y, float *s, float *t);
 static double quad_side(void) {	/* how much of the picture's width a video has */
 	return Q_FILM ? fmin(1, Q_W / Q_TALL / Q_H) : 1;
 }
@@ -1114,7 +1116,12 @@ static void quad_draw(void) {
 	const float x = (float)ex, y = (float)ey, top = quad.mode == QUAD_FRONT ? 1 : 0;
 	const float a = (float)(0.5 + quad_side() / 2), b = 1 - a;
 	const float q[16] = { -x, y, top, a, x, y, top, b, -x, -y, 1 - top, a, x, -y, 1 - top, b };
-	const float f[16] = { -x, y, 0, 0, x, y, 1, 0, -x, -y, 0, 1, x, -y, 1, 1 };
+	float f[16];		/* (turned back for the screen) */
+	for (int i = 0; i < 4; i++) {
+		f[i * 4] = i % 2 ? x : -x;
+		f[i * 4 + 1] = i / 2 ? -y : y;
+		quad_turned((360 - quad.turn) % 360, (float)(i % 2), (float)(i / 2), &f[i * 4 + 2], &f[i * 4 + 3]);
+	}
 	quad_quad(done ? f : q);
 	quad_release(&h);
 }
@@ -1475,7 +1482,14 @@ static void quad_to_frame(void) {
 	quad_release(&h);
 }
 
-/* The newest frame as a video's: NV12, w x h, upright. What comes out is the one before
+/* A point of the picture turned by a quarter, two or three (degrees, against the clock),
+ * from the left and the top, 0..1: where it is in the picture as it was. */
+static void quad_turned(int turn, float x, float y, float *s, float *t) {
+	*s = turn == 90 ? 1 - y : turn == 180 ? 1 - x : turn == 270 ? y : x;
+	*t = turn == 90 ? x : turn == 180 ? 1 - y : turn == 270 ? 1 - x : y;
+}
+
+/* The newest frame as a video's: NV12, w x h, turned as quad.turn says. What comes out is the one before
  * it, and when that was: waiting for the GPU to finish the newest would cost more time
  * than a frame has. to may be NULL; quad.behind says whether there is one to fetch. */
 static bool quad_film(uint8_t *to, int w, int h, int64_t *when) {
@@ -1487,7 +1501,7 @@ static bool quad_film(uint8_t *to, int w, int h, int64_t *when) {
 		quad_develop(quad.bin, 4, 1, quad.peak);
 		quad.drawn = quad.seq;
 	}
-	static int fw, fh, turn;
+	static int fw, fh, flip;
 	if (fw != w || fh != h) {
 		fw = w;
 		fh = h;
@@ -1506,9 +1520,17 @@ static bool quad_film(uint8_t *to, int w, int h, int64_t *when) {
 	quad_finish(1);
 	const float top = quad.mode == QUAD_FRONT ? 1 : 0, half = (float)quad_side() / 2;
 	const float l = top > 0 ? 0.5f - half : 0.5f + half, r = 1 - l;
-	const float q[16] = { -1, -1, top, l, 1, -1, top, r, -1, 1, 1 - top, l, 1, 1, 1 - top, r };
+	float q[16];
+	for (int i = 0; i < 4; i++) {
+		float x = (float)(i % 2), y = (float)(i / 2), s, t;
+		quad_turned(quad.turn, x, y, &s, &t);
+		q[i * 4] = x * 2 - 1;
+		q[i * 4 + 1] = y * 2 - 1;
+		q[i * 4 + 2] = top + (1 - 2 * top) * t;
+		q[i * 4 + 3] = l + (r - l) * s;
+	}
 	quad_quad(q);
-	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, quad.planes[turn], 0);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, quad.planes[flip], 0);
 	ok = ok && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
 	glViewport(0, 0, w / 4, h * 3 / 2);
 	glUseProgram((GLuint)quad.nv12);
@@ -1518,10 +1540,10 @@ static bool quad_film(uint8_t *to, int w, int h, int64_t *when) {
 	quad_quad(all);
 	glFlush();
 	quad.filmed = quad.seq;
-	turn = !turn;
+	flip = !flip;
 	bool got = quad.behind && to;
 	if (got) {
-		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, quad.planes[turn], 0);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, quad.planes[flip], 0);
 		glPixelStorei(GL_PACK_ALIGNMENT, 4);
 		glReadPixels(0, 0, w / 4, h * 3 / 2, GL_RGBA, GL_UNSIGNED_BYTE, to);
 		*when = quad.behind_when;
