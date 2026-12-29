@@ -1,0 +1,11 @@
+[app]
+id = "ca.ztos.voice"
+name = "Voice"
+caps = "VOICE"
+version = "0.1.0"
+entry = "main.py"
+icon = "icon.svg"
+description = "Shows what to say to the phone, and finds out how well it hears you"
+
+[build]
+include = ["main.py", "ears.py", "phrases.py", "icon.svg"]
