@@ -1,0 +1,17 @@
+[package]
+name = "ztoffice-worker"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+oel-xlsx = { path = ".oel/crates/oel-xlsx" }
+oel-docx = { path = ".oel/crates/oel-docx" }
+oel-pptx = { path = ".oel/crates/oel-pptx" }
+oel-opc = { path = ".oel/crates/oel-opc" }
+serde_json = "1"
+zip = { version = "8", default-features = false, features = ["deflate"] }
+
+[profile.release]
+strip = true
+opt-level = 2

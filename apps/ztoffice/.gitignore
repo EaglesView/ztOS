@@ -1,0 +1,8 @@
+/target/
+/.oel/
+/dist/
+/worker-*
+/OEL-LICENSE
+__pycache__/
+.pytest_cache/
+/build/

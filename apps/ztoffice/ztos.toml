@@ -1,0 +1,10 @@
+[app]
+id = "ca.outilsenligne.office"
+name = "Bureau"
+version = "0.1.4"
+entry = "main.py"
+icon = "icon.svg"
+description = "Offline documents, spreadsheets and presentations"
+
+[build]
+include = ["main.py", "ui/*.py", "icons/*.png", "icon.svg", "worker-native", "NOTICE.md", "OEL-LICENSE"]
